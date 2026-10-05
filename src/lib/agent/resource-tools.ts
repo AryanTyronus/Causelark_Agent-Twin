@@ -10,6 +10,11 @@ import {
   getSimulationStatus,
   simulationEnvironmentFor,
 } from '@/lib/environments/registry';
+import {
+  createCauselarkToolGuard,
+  guardTool,
+  type GuardedToolbox,
+} from '@/lib/sentinel/tool-guard';
 
 /** Upper bound on `request_action` attempts inside one bounded agent turn. */
 export const DEFAULT_MAX_ACTIONS_PER_TURN = 3;
@@ -18,6 +23,7 @@ export interface ResourceToolbox {
   tools: Tool[];
   getState: () => SimulationState;
   getOutcomes: () => SimulationAgentToolOutcome[];
+  sentinel: GuardedToolbox;
 }
 
 export interface ResourceToolboxOptions {
@@ -152,9 +158,22 @@ export function createResourceTools(
       return output;
     },
   });
+  const rawTools = [...observations, requestAction];
+  const sentinel = createCauselarkToolGuard({
+    runId: initialState.seed.toString(),
+    allowlistedTools: rawTools.map((tool) => tool.name),
+    // Simulation actions are guarded runtime tool calls, but they are not real
+    // external side effects. The environment validator remains the authority on
+    // whether a simulated action may move state.
+    sideEffectTools: [],
+    approvalRequiredTools: [],
+  });
   return {
-    tools: [...observations, requestAction],
+    tools: rawTools.map((candidate) =>
+      guardTool(candidate, sentinel, { runId: initialState.seed.toString() }),
+    ),
     getState: () => currentState,
     getOutcomes: () => [...outcomes],
+    sentinel,
   };
 }

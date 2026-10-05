@@ -4,10 +4,12 @@ import type {
   SentinelToolCall,
   SentinelToolResult,
 } from './contracts';
-import { SentinelApproverIdentity, type SentinelApproverIdentity as SentinelApprover } from './contracts';
-import type { ToolExecutor } from './policy';
-import { SentinelPolicyEngine } from './policy';
+import {
+  type SentinelApproverIdentity as SentinelApprover,
+  SentinelApproverIdentity,
+} from './contracts';
 import { signatureFor } from './permits';
+import type { SentinelPolicyEngine, ToolExecutor } from './policy';
 
 export class SentinelApprovalManager {
   private readonly pending = new Map<string, SentinelApprovalRecord>();

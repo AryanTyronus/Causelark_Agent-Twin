@@ -1,3 +1,4 @@
+import { SentinelAuditTrail } from './audit';
 import type {
   SentinelAuditEvent,
   SentinelRiskAssessment,
@@ -6,8 +7,7 @@ import type {
   SentinelToolObservation,
   SentinelToolResult,
 } from './contracts';
-import { SentinelAuditTrail } from './audit';
-import { PermitAuthority, type ExecutionPermit, signatureFor } from './permits';
+import { type ExecutionPermit, PermitAuthority, signatureFor } from './permits';
 import { assessRuntimeRisk, type SentinelRiskOptions } from './risk';
 
 export interface SentinelPolicyOptions extends SentinelRiskOptions {
@@ -22,7 +22,9 @@ export interface SentinelPolicyOptions extends SentinelRiskOptions {
   now?: () => Date;
 }
 
-export type ToolExecutor = (permit: ExecutionPermit) => SentinelToolResult | Promise<SentinelToolResult>;
+export type ToolExecutor = (
+  permit: ExecutionPermit,
+) => SentinelToolResult | Promise<SentinelToolResult>;
 
 export class SentinelPolicyEngine {
   readonly policyVersion: string;
@@ -39,7 +41,9 @@ export class SentinelPolicyEngine {
     this.policyVersion = options.policyVersion ?? 'v1';
     this.allowlistedTools = new Set(options.allowlistedTools);
     this.sideEffectTools = new Set(options.sideEffectTools ?? []);
-    this.approvalRequiredTools = new Set(options.approvalRequiredTools ?? options.sideEffectTools ?? []);
+    this.approvalRequiredTools = new Set(
+      options.approvalRequiredTools ?? options.sideEffectTools ?? [],
+    );
     this.blockThreshold = options.blockThreshold ?? 75;
     this.escalationThreshold = options.escalationThreshold ?? 50;
     this.permits = new PermitAuthority(options.runId ?? '');
@@ -119,11 +123,13 @@ export class SentinelPolicyEngine {
       return {
         decision: 'ESCALATE',
         risk,
-        reasons: risk.evidence.map((item) => item.text).concat(
-          risk.evidence.length === 0
-            ? [`${call.toolName} is a side-effecting tool and requires approval`]
-            : [],
-        ),
+        reasons: risk.evidence
+          .map((item) => item.text)
+          .concat(
+            risk.evidence.length === 0
+              ? [`${call.toolName} is a side-effecting tool and requires approval`]
+              : [],
+          ),
         policyVersion: this.policyVersion,
         requiredApproval: true,
       };
@@ -194,7 +200,10 @@ export class SentinelPolicyEngine {
     }
   }
 
-  async executeApproved(call: SentinelToolCall, execute: ToolExecutor): Promise<SentinelToolObservation> {
+  async executeApproved(
+    call: SentinelToolCall,
+    execute: ToolExecutor,
+  ): Promise<SentinelToolObservation> {
     const signature = signatureFor(call.toolName, call.input);
     if (!this.sideEffectTools.has(call.toolName)) {
       const decision: SentinelSecurityDecision = {

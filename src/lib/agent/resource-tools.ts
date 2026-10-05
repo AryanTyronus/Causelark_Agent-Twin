@@ -12,8 +12,8 @@ import {
 } from '@/lib/environments/registry';
 import {
   createCauselarkToolGuard,
-  guardTool,
   type GuardedToolbox,
+  guardTool,
 } from '@/lib/sentinel/tool-guard';
 
 /** Upper bound on `request_action` attempts inside one bounded agent turn. */

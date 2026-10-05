@@ -183,6 +183,16 @@ vi.mock('@/lib/db', () => {
         return { count: args.data.length };
       },
     },
+    // SENTINEL security ledger: the turn writes its decision rows atomically
+    // with the rest of the run's records.
+    sentinelDecisionEvent: {
+      async count() {
+        return 0;
+      },
+      async createMany(args: { data: unknown[] }) {
+        return { count: args.data.length };
+      },
+    },
     async $transaction<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
       return work(client);
     },

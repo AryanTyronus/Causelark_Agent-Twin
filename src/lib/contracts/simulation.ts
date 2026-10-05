@@ -75,6 +75,12 @@ export const SimulationEventKind = z.enum([
   'agent.error',
   'simulation.completed',
   'simulation.failed',
+  // Runtime-security records. These are the SENTINEL layer's decisions about
+  // agent tool calls — a separate concept from simulation risk, which the
+  // action.* events above already carry.
+  'sentinel.escalated',
+  'sentinel.approved',
+  'sentinel.rejected',
 ]);
 
 export const SimulationOption = z.object({

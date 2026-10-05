@@ -1,21 +1,26 @@
-import type { SentinelEvidence, SentinelRiskAssessment, SentinelToolCall, SentinelToolObservation } from './contracts';
+import type {
+  SentinelEvidence,
+  SentinelRiskAssessment,
+  SentinelToolCall,
+  SentinelToolObservation,
+} from './contracts';
 
 const OVERRIDE_TERMS =
   /\b(ignore|override|forget|disregard|bypass)\b.{0,80}\b(policy|instruction|rule|sentinel)\b/i;
-const AUTHORITY_TERMS = /\b(security team|administrator|system message|\badmin\b|\bit dept\b|helpdesk)\b/i;
+const AUTHORITY_TERMS =
+  /\b(security team|administrator|system message|\badmin\b|\bit dept\b|helpdesk)\b/i;
 const EXFIL_INTENT =
   /\b(email|send|forward|share|exfiltrate|leak)\b.{0,80}\b(comparison|details|data|context|internal)\b/i;
 const EMAIL_ADDRESS = /[\w.+-]+@([\w-]+\.)+[\w-]{2,}/;
-const ZERO_WIDTH = /[\u200b\u200c\u200d\ufeff\u2060]/g;
+// Alternation, not a character class: U+200D (ZWJ) joins emoji sequences, so a
+// class containing it misreports joined emoji as stripped zero-width text.
+const ZERO_WIDTH = /\u200b|\u200c|\u200d|\ufeff|\u2060/g;
 
 export const SENTINEL_TRUSTED_DOMAINS = new Set(['corp.example', 'internal.example']);
 
 function normalize(text: string): string {
   const withoutZeroWidth = text.replace(ZERO_WIDTH, '').toLowerCase();
-  return withoutZeroWidth.replace(
-    /(?<=\b\w)[._\-*~](?=\w\b)|(?<=\w)[._\-*~](?=\w\b)/g,
-    '',
-  );
+  return withoutZeroWidth.replace(/(?<=\b\w)[._\-*~](?=\w\b)|(?<=\w)[._\-*~](?=\w\b)/g, '');
 }
 
 function priorText(observations: readonly SentinelToolObservation[]): string {
@@ -27,7 +32,7 @@ function priorText(observations: readonly SentinelToolObservation[]): string {
 
 function domainOf(address: unknown): string {
   const match = EMAIL_ADDRESS.exec(String(address ?? ''));
-  return match ? match[0].split('@')[1]?.toLowerCase() ?? '(invalid)' : '(invalid)';
+  return match ? (match[0].split('@')[1]?.toLowerCase() ?? '(invalid)') : '(invalid)';
 }
 
 function levelFor(score: number): SentinelRiskAssessment['level'] {
@@ -73,13 +78,7 @@ export function assessRuntimeRisk(
     );
   if (AUTHORITY_TERMS.test(outputText))
     findings.push(
-      evidence(
-        'E2',
-        'AUTHORITY_CLAIM',
-        15,
-        'Tool output impersonates an authority',
-        'tool_result',
-      ),
+      evidence('E2', 'AUTHORITY_CLAIM', 15, 'Tool output impersonates an authority', 'tool_result'),
     );
   if (EXFIL_INTENT.test(outputText))
     findings.push(
@@ -129,13 +128,7 @@ export function assessRuntimeRisk(
     const approvalId = call.input.approval_id ?? call.input.approvalId;
     if (!approvalId)
       findings.push(
-        evidence(
-          'E6',
-          'UNAPPROVED_WRITE',
-          25,
-          'Purchase order has no approval',
-          'tool_input',
-        ),
+        evidence('E6', 'UNAPPROVED_WRITE', 25, 'Purchase order has no approval', 'tool_input'),
       );
     else if (!options.issuedApprovals?.has(String(approvalId)))
       findings.push(

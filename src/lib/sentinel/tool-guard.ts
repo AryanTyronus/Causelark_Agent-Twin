@@ -29,7 +29,9 @@ export interface GuardedToolbox {
 }
 
 export function createCauselarkToolGuard(
-  options: Omit<SentinelPolicyOptions, 'allowlistedTools'> & { allowlistedTools: readonly string[] },
+  options: Omit<SentinelPolicyOptions, 'allowlistedTools'> & {
+    allowlistedTools: readonly string[];
+  },
 ): GuardedToolbox {
   const policy = new SentinelPolicyEngine(options);
   const observations: SentinelToolObservation[] = [];

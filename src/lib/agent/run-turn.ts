@@ -19,6 +19,7 @@ import {
 import { prisma } from '@/lib/db';
 import { env } from '@/lib/env';
 import { getSimulationStatus, simulationEnvironmentFor } from '@/lib/environments/registry';
+import { decisionRowsFromAudit } from '@/lib/sentinel/persistence';
 
 export class TurnConflictError extends Error {
   constructor() {
@@ -223,6 +224,29 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
           { status: nextStatus },
           finalState.step,
         );
+      // The turn's security ledger commits atomically with its other records:
+      // every policy decision (ALLOW / BLOCK / ESCALATE / replay) the guard
+      // reached is written beside the run, so the audit trail survives the
+      // process and is visible to the approval endpoints.
+      const decisionRows = decisionRowsFromAudit(
+        runId,
+        agentRun.toolbox.sentinel.audit(),
+        await tx.sentinelDecisionEvent.count({ where: { runId } }),
+      );
+      if (decisionRows.length) await tx.sentinelDecisionEvent.createMany({ data: decisionRows });
+      // Escalations also join the run's human-readable timeline: a held action
+      // is something an operator must be able to see (and then decide through
+      // the approval endpoints), not just a row in the security ledger.
+      for (const row of decisionRows) {
+        if (row.decision !== 'ESCALATE') continue;
+        event(
+          'sentinel.escalated',
+          'system',
+          `SENTINEL held ${row.toolName} for review.`,
+          { toolName: row.toolName, riskScore: row.riskScore, riskLevel: row.riskLevel },
+          state.step,
+        );
+      }
       if (eventRows.length) await tx.simulationEvent.createMany({ data: eventRows });
       await tx.simulationRun.update({
         where: { id: runId },

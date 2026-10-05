@@ -92,6 +92,7 @@ const mocks = vi.hoisted(() => ({
   events: [] as EventRow[],
   actions: [] as ActionRow[],
   toolCalls: [] as ToolCallRow[],
+  sentinelDecisions: [] as Array<{ runId: string }>,
   runCounter: 0,
   clock: 0,
 }));
@@ -241,6 +242,17 @@ vi.mock('@/lib/db', () => {
         return { count: args.data.length };
       },
     },
+    // SENTINEL security ledger: run-turn writes decision rows with the run's
+    // other records, inside the same transaction.
+    sentinelDecisionEvent: {
+      async count(args: { where: { runId: string } }) {
+        return mocks.sentinelDecisions.filter((row) => row.runId === args.where.runId).length;
+      },
+      async createMany(args: { data: Array<{ runId: string }> }) {
+        mocks.sentinelDecisions.push(...args.data.map((row) => ({ ...row })));
+        return { count: args.data.length };
+      },
+    },
     async $transaction<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
       return work(client);
     },
@@ -338,6 +350,7 @@ beforeEach(() => {
   mocks.events = [];
   mocks.actions = [];
   mocks.toolCalls = [];
+  mocks.sentinelDecisions = [];
   mocks.runCounter = 0;
   mocks.clock = 0;
 });

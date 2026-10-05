@@ -6,7 +6,7 @@
 // per-field record of what changed is in the `scenario.applied` event payload.
 
 model SimulationRun {
-  id                String             @id @default(cuid())
+  id                String                  @id @default(cuid())
   ownerId           String
   environmentKey    String
   objectiveKey      String
@@ -14,26 +14,28 @@ model SimulationRun {
   scenarioId        String?
   scenarioVersion   Int?
   status            String
-  agentStatus       String             @default("READY")
-  step              Int                @default(0)
+  agentStatus       String                  @default("READY")
+  step              Int                     @default(0)
   state             Json
   initialState      Json?
   configuration     Json?
   tasks             Json?
   constraints       Json?
-  budgetLimit       Int                @default(24)
-  budgetUsed        Int                @default(0)
-  maxTurns          Int                @default(12)
-  turnInProgress    Boolean            @default(false)
-  turnCount         Int                @default(0)
+  budgetLimit       Int                     @default(24)
+  budgetUsed        Int                     @default(0)
+  maxTurns          Int                     @default(12)
+  turnInProgress    Boolean                 @default(false)
+  turnCount         Int                     @default(0)
   terminationReason String?
   failureDetails    String?
   terminalAt        DateTime?
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
   actions           SimulationAction[]
   events            SimulationEvent[]
   toolCalls         SimulationToolCall[]
+  sentinelDecisions SentinelDecisionEvent[]
+  sentinelApprovals SentinelApproval[]
 
   @@index([ownerId, createdAt])
   @@index([createdAt])
@@ -72,6 +74,64 @@ model SimulationEvent {
   run       SimulationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
 
   @@index([runId, sequence])
+  @@index([runId, createdAt])
+}
+
+//
+// SENTINEL runtime-security records for one simulation run.
+//
+// Runtime security risk and simulation/environment risk are separate concepts:
+// these rows record what the security layer decided about agent tool calls, not
+// what the environment decided about actions (that record stays in
+// SimulationAction / SimulationEvent).
+//
+// One row per policy decision (ALLOW / BLOCK / ESCALATE), including the replay
+// and fail-closed blocks, so the audit trail is complete without reconstructing
+// it from tool calls. Evidence is the scored detector list from the risk engine.
+model SentinelDecisionEvent {
+  id               String        @id @default(cuid())
+  runId            String
+  sequence         Int
+  callId           String
+  toolName         String
+  decision         String
+  riskScore        Int
+  riskLevel        String
+  reasons          Json
+  evidence         Json
+  requiredApproval Boolean       @default(false)
+  policyVersion    String
+  createdAt        DateTime      @default(now())
+  run              SimulationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, sequence])
+  @@index([runId, createdAt])
+}
+
+//
+// One row per ESCALATE recorded for human review, and the decision that human
+// made. The approver identity is the Causelark session user id — never a
+// client-supplied name. Status follows the approval state machine: PENDING,
+// APPROVED, REJECTED, EXECUTED. The signature binds the approval to the exact
+// tool + arguments tuple, which is what makes replayed or altered approvals
+// detectable at the tool boundary.
+model SentinelApproval {
+  id            String        @id @default(cuid())
+  runId         String
+  toolName      String
+  arguments     Json
+  signature     String
+  riskScore     Int
+  riskLevel     String
+  reasons       Json
+  status        String        @default("PENDING")
+  approverId    String?
+  approverEmail String?
+  decidedAt     DateTime?
+  createdAt     DateTime      @default(now())
+  run           SimulationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, status])
   @@index([runId, createdAt])
 }
 

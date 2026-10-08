@@ -208,6 +208,14 @@ vi.mock('@/lib/db', () => {
         },
       },
       simulationEvent: {
+        // `allocateEventSequence` reads the run's highest sequence rather
+        // than a row count, so numbering survives a gap.
+        async aggregate(args: { where: { runId: string } }) {
+          const sequences = mocks.events
+            .filter((entry) => entry.runId === args.where.runId)
+            .map((entry) => entry.sequence);
+          return { _max: { sequence: sequences.length ? Math.max(...sequences) : null } };
+        },
         async count(args: { where: { runId: string } }) {
           return mocks.events.filter((entry) => entry.runId === args.where.runId).length;
         },
@@ -252,6 +260,11 @@ vi.mock('@/lib/db', () => {
           for (const data of args.data) mocks.toolCalls.push({ ...data, createdAt: nextDate() });
           return { count: args.data.length };
         },
+      },
+      // The row lock on the parent SimulationRun. In-memory there is
+      // nothing to serialize, so this only has to exist.
+      async $queryRaw() {
+        return [];
       },
       async $transaction<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
         return work(client);

@@ -32,6 +32,13 @@ export const env = createEnv({
     OPENROUTER_BASE_URL: z.string().url().optional(),
     OPENROUTER_API_KEY: z.string().min(1).optional(),
     OPENROUTER_MODEL: z.string().min(1).optional(),
+    // Keys the HMAC that binds a persisted SENTINEL approval to the exact tool
+    // call it authorizes. Optional because it is derived from
+    // BETTER_AUTH_SECRET with domain separation when unset (see
+    // `src/lib/sentinel/binding.ts`) — set it explicitly to rotate the approval
+    // binding independently of session signing. A deployment with neither fails
+    // closed: no approval can be minted or redeemed.
+    SENTINEL_APPROVAL_SECRET: z.string().min(32).optional(),
   },
 
   client: {
@@ -58,6 +65,7 @@ export const env = createEnv({
     OPENROUTER_BASE_URL: process.env.OPENROUTER_BASE_URL,
     OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
     OPENROUTER_MODEL: process.env.OPENROUTER_MODEL,
+    SENTINEL_APPROVAL_SECRET: process.env.SENTINEL_APPROVAL_SECRET,
   },
   emptyStringAsUndefined: true,
   // SKIP_ENV_VALIDATION=1 bypasses validation for envless builds (lint/CI/local).

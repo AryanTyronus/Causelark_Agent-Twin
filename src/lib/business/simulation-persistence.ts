@@ -138,3 +138,33 @@ export async function loadRun(runId: string, ownerId: string): Promise<Persisted
     },
   });
 }
+
+/**
+ * Reserves `count` consecutive event sequence numbers for one run.
+ *
+ * Counting rows and writing at `count + n` is only correct if nothing else is
+ * writing, and two concurrent writers — a turn finishing while an approval is
+ * decided, say — both read the same count and then both claim the same
+ * positions. `UNIQUE(runId, sequence)` turns that into a failed transaction
+ * rather than a corrupted timeline, but a failed turn is still a real outage.
+ *
+ * So the parent run row is locked first. Concurrent allocators serialize behind
+ * that lock for the rest of the transaction, and each sees the other's events.
+ * The maximum is read rather than the count, so a run whose numbering already has
+ * a gap keeps moving forward instead of colliding.
+ *
+ * Must be called inside a transaction; the lock is released when it ends.
+ */
+export async function allocateEventSequence(
+  tx: Prisma.TransactionClient,
+  runId: string,
+  count = 1,
+): Promise<number> {
+  if (count < 1) throw new Error('allocateEventSequence requires a positive count.');
+  await tx.$queryRaw`SELECT "id" FROM "SimulationRun" WHERE "id" = ${runId} FOR UPDATE`;
+  const highest = await tx.simulationEvent.aggregate({
+    where: { runId },
+    _max: { sequence: true },
+  });
+  return (highest._max.sequence ?? -1) + 1;
+}

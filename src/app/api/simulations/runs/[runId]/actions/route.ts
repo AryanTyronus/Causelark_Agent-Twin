@@ -2,7 +2,13 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { NextResponse } from 'next/server';
-import { jsonValue, loadRun, toAction, toDetail } from '@/lib/business/simulation-persistence';
+import {
+  allocateEventSequence,
+  jsonValue,
+  loadRun,
+  toAction,
+  toDetail,
+} from '@/lib/business/simulation-persistence';
 import {
   SimulationActionInput,
   SimulationActionResult,
@@ -55,7 +61,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ runId: 
           resultingState: jsonValue(evaluation.state),
         },
       });
-      const sequence = await tx.simulationEvent.count({ where: { runId } });
+      const sequence = await allocateEventSequence(tx, runId, 3);
       const events: Prisma.SimulationEventCreateManyInput[] = [
         {
           runId,

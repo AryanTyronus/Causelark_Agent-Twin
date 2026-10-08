@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { Prisma, SentinelApproval, SentinelDecisionEvent } from '@prisma/client';
 import { jsonValue } from '@/lib/business/simulation-persistence';
+import { approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
 import type {
   SentinelApprovalRecord as SentinelApprovalRecordType,
   SentinelAuditEvent,
@@ -11,6 +12,7 @@ import {
   SentinelDecision,
   SentinelRiskLevel,
 } from '@/lib/sentinel/contracts';
+import type { SentinelEscalation } from '@/lib/sentinel/policy';
 
 /**
  * The durable record of one run's security work.
@@ -31,6 +33,7 @@ export interface AuditDecisionData {
   reasons?: string[];
   policyVersion?: string;
   callId?: string;
+  requiredApproval?: boolean;
 }
 
 /** True when the audit event's data payload is a policy decision record. */
@@ -63,7 +66,11 @@ export function toDecisionRow(
     riskLevel: level.success ? level.data : eventType === 'ERROR' ? 'CRITICAL' : 'LOW',
     reasons: jsonValue(data.reasons ?? []),
     evidence: jsonValue(risk.evidence ?? []),
-    requiredApproval: false,
+    // Carried from the decision rather than hardcoded: the ledger has to be able
+    // to answer "which decisions required a human?", and an ESCALATE row that
+    // claims it needed no approval makes that unanswerable.
+    requiredApproval:
+      data.requiredApproval === true || (decision.success && decision.data === 'ESCALATE'),
     policyVersion: data.policyVersion ?? 'v1',
   };
 }
@@ -111,7 +118,72 @@ export function toApprovalRecord(row: SentinelApproval): SentinelApprovalRecordT
     approver:
       row.approverId == null ? null : { userId: row.approverId, email: row.approverEmail ?? null },
     decidedAt: row.decidedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt.toISOString(),
+    approvedExpiresAt: row.approvedExpiresAt?.toISOString() ?? null,
+    executedAt: row.executedAt?.toISOString() ?? null,
+    failureReason: row.failureReason ?? null,
     createdAt: row.createdAt.toISOString(),
+  });
+}
+
+/** How long a held escalation waits for a human before it expires. */
+export const APPROVAL_PENDING_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * How long an APPROVED approval stays redeemable.
+ *
+ * An approved-but-unexecuted approval is a bearer authorization to perform a
+ * real side effect, so it gets a deliberately short window. Past it the
+ * authorization is gone and a human has to look at the action again, which is
+ * the point: nobody approved "this action, whenever".
+ */
+export const APPROVAL_REDEMPTION_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Builds the durable approval rows for the escalations a turn held.
+ *
+ * Every field is server-side: the arguments are the engine's own detached copy
+ * of what it refused to run, the identities come from the authenticated turn,
+ * and the binding is computed here under the server secret. A client is never
+ * consulted, so there is no request shape that could describe a different action
+ * than the one SENTINEL actually held.
+ *
+ * Returns rows for `createMany`, so they commit in the same transaction as the
+ * turn that proposed them: a turn cannot be recorded without its escalations, and
+ * an escalation cannot exist without its turn.
+ */
+export function approvalRowsFromEscalations(
+  identity: { runId: string; ownerId: string; turnId: string },
+  escalations: readonly SentinelEscalation[],
+  now: Date,
+): Prisma.SentinelApprovalCreateManyInput[] {
+  return escalations.map((escalation) => {
+    const bindingNonce = newBindingNonce();
+    return {
+      runId: identity.runId,
+      ownerId: identity.ownerId,
+      turnId: identity.turnId,
+      callId: escalation.callId,
+      toolName: escalation.toolName,
+      arguments: jsonValue(escalation.input),
+      signature: escalation.signature,
+      argumentsHmac: approvalBinding({
+        runId: identity.runId,
+        ownerId: identity.ownerId,
+        turnId: identity.turnId,
+        toolName: escalation.toolName,
+        arguments: escalation.input,
+        bindingNonce,
+      }),
+      bindingNonce,
+      riskScore: escalation.risk.score,
+      riskLevel: escalation.risk.level,
+      reasons: jsonValue(escalation.reasons),
+      evidence: jsonValue(escalation.risk.evidence),
+      policyVersion: escalation.policyVersion,
+      status: 'PENDING',
+      expiresAt: new Date(now.getTime() + APPROVAL_PENDING_TTL_MS),
+    };
   });
 }
 

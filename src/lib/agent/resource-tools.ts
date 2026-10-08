@@ -29,6 +29,19 @@ export interface ResourceToolbox {
 export interface ResourceToolboxOptions {
   /** Maximum `request_action` attempts (accepted or rejected) in this turn. */
   maxActions?: number;
+  /**
+   * The run this toolbox belongs to, and the turn it is running.
+   *
+   * These are the real database identities, not the simulation seed. A seed is
+   * reproducibility metadata — several runs may share one, and it is chosen by
+   * whoever creates the run — so it can neither scope a security record to a run
+   * nor distinguish two runs' escalations. Anything SENTINEL persists has to be
+   * attributable to one `SimulationRun.id` and one owner.
+   *
+   * Omitted, the guard still runs; it just cannot bind an escalation to a
+   * durable run, so nothing it holds becomes redeemable.
+   */
+  identity?: { runId: string; ownerId: string; turnId: string };
 }
 
 /**
@@ -159,8 +172,9 @@ export function createResourceTools(
     },
   });
   const rawTools = [...observations, requestAction];
+  const identity = options.identity;
   const sentinel = createCauselarkToolGuard({
-    runId: initialState.seed.toString(),
+    runId: identity?.runId ?? '',
     allowlistedTools: rawTools.map((tool) => tool.name),
     // Simulation actions are guarded runtime tool calls, but they are not real
     // external side effects. The environment validator remains the authority on
@@ -170,7 +184,10 @@ export function createResourceTools(
   });
   return {
     tools: rawTools.map((candidate) =>
-      guardTool(candidate, sentinel, { runId: initialState.seed.toString() }),
+      guardTool(candidate, sentinel, {
+        runId: identity?.runId,
+        turnId: identity?.turnId,
+      }),
     ),
     getState: () => currentState,
     getOutcomes: () => [...outcomes],

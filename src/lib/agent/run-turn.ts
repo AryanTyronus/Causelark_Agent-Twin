@@ -10,7 +10,12 @@ import {
 import { runResourceAgentTurn } from '@/lib/agent/resource-agent';
 import { DEFAULT_MAX_ACTIONS_PER_TURN } from '@/lib/agent/resource-tools';
 import { getSimulationOptions } from '@/lib/business/simulation';
-import { jsonValue, loadRun, toDetail } from '@/lib/business/simulation-persistence';
+import {
+  allocateEventSequence,
+  jsonValue,
+  loadRun,
+  toDetail,
+} from '@/lib/business/simulation-persistence';
 import {
   SimulationConfiguration,
   SimulationObjectiveKey,
@@ -19,7 +24,7 @@ import {
 import { prisma } from '@/lib/db';
 import { env } from '@/lib/env';
 import { getSimulationStatus, simulationEnvironmentFor } from '@/lib/environments/registry';
-import { decisionRowsFromAudit } from '@/lib/sentinel/persistence';
+import { approvalRowsFromEscalations, decisionRowsFromAudit } from '@/lib/sentinel/persistence';
 
 export class TurnConflictError extends Error {
   constructor() {
@@ -77,12 +82,23 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
     if (!objectiveKey.success)
       throw new AgentProviderError('provider_error', 'Simulation objective is unavailable.');
     const objective = environment.objectiveDescription(objectiveKey.data);
+    // The turn's own durable identity. SENTINEL binds anything it holds for
+    // review to this `(runId, ownerId, turnId)`, so an escalation is attributable
+    // to one run, one owner and one turn — and a repeat of the same proposed
+    // action within the turn resolves to the same approval rather than to a
+    // second independently redeemable one.
+    const identity = {
+      runId,
+      ownerId,
+      turnId: `${runId}-turn-${run.turnCount + 1}`,
+    };
     const agentRun = await runResourceAgentTurn({
       objective,
       state,
       timeoutMs: configuration.toolTimeoutMs,
       maxActionsPerTurn: DEFAULT_MAX_ACTIONS_PER_TURN,
       selection,
+      identity,
     });
     const outcomes = agentRun.toolbox.getOutcomes();
     const finalState = agentRun.toolbox.getState();
@@ -95,7 +111,7 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
         ? 'Agent turn limit reached.'
         : statusResult.terminationReason;
     const persisted = await prisma.$transaction(async (tx) => {
-      const sequenceStart = await tx.simulationEvent.count({ where: { runId } });
+      const sequenceStart = await allocateEventSequence(tx, runId);
       const eventRows: Prisma.SimulationEventCreateManyInput[] = [];
       const event = (
         kind: string,
@@ -234,6 +250,21 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
         await tx.sentinelDecisionEvent.count({ where: { runId } }),
       );
       if (decisionRows.length) await tx.sentinelDecisionEvent.createMany({ data: decisionRows });
+      // A held escalation becomes a durable, redeemable capability here, in the
+      // same transaction as the turn that proposed it and the decision ledger
+      // that recorded it. All three commit together or none do: there is no
+      // window in which an approval exists without the decision that justifies
+      // it, and no turn that reports success while the actions it held were
+      // lost. Everything on the row is server-side — the arguments are the
+      // engine's own detached copy and the binding is computed under the server
+      // secret, so no request could ever describe a different action.
+      const approvalRows = approvalRowsFromEscalations(
+        identity,
+        agentRun.toolbox.sentinel.policy.escalationSnapshot(),
+        new Date(),
+      );
+      if (approvalRows.length)
+        await tx.sentinelApproval.createMany({ data: approvalRows, skipDuplicates: true });
       // Escalations also join the run's human-readable timeline: a held action
       // is something an operator must be able to see (and then decide through
       // the approval endpoints), not just a row in the security ledger.
@@ -295,7 +326,7 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
     const message = error instanceof Error ? error.message.slice(0, 240) : 'Agent turn failed.';
     const status = isProviderError && errorKind(error) === 'TIMEOUT' ? 'TIMEOUT' : 'ERROR';
     await prisma.$transaction(async (tx) => {
-      const sequence = await tx.simulationEvent.count({ where: { runId } });
+      const sequence = await allocateEventSequence(tx, runId);
       // The failure belongs to the step the run actually reached, not step 0.
       const currentRun = await tx.simulationRun.findFirst({
         where: { id: runId, ownerId },

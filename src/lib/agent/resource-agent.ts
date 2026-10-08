@@ -28,6 +28,12 @@ export interface ResourceAgentTurnInput {
    * either way, so the selection is the only thing this layer varies.
    */
   selection?: AgentSelection | null;
+  /**
+   * The run and turn this agent turn belongs to, passed through to the SENTINEL
+   * guard so anything it holds for review is attributable to a real run, owner
+   * and turn rather than to a simulation seed.
+   */
+  identity?: { runId: string; ownerId: string; turnId: string };
 }
 
 /**
@@ -50,7 +56,10 @@ export async function runResourceAgentTurn(
     1,
     Math.floor(input.maxActionsPerTurn ?? DEFAULT_MAX_ACTIONS_PER_TURN),
   );
-  const toolbox = createResourceTools(input.state, input.objective, { maxActions });
+  const toolbox = createResourceTools(input.state, input.objective, {
+    maxActions,
+    identity: input.identity,
+  });
   const provider = await invokeResourceAgent({
     objective: input.objective,
     state: input.state,

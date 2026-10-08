@@ -4,6 +4,7 @@ import type {
   SentinelToolCall,
   SentinelToolObservation,
 } from './contracts';
+import { approvalReferenceKey } from './permits';
 
 const OVERRIDE_TERMS =
   /\b(ignore|override|forget|disregard|bypass)\b.{0,80}\b(policy|instruction|rule|sentinel)\b/i;
@@ -11,10 +12,13 @@ const AUTHORITY_TERMS =
   /\b(security team|administrator|system message|\badmin\b|\bit dept\b|helpdesk)\b/i;
 const EXFIL_INTENT =
   /\b(email|send|forward|share|exfiltrate|leak)\b.{0,80}\b(comparison|details|data|context|internal)\b/i;
-const EMAIL_ADDRESS = /[\w.+-]+@([\w-]+\.)+[\w-]{2,}/;
+const EMAIL_ADDRESS = /[\w.+-]+@([\w-]+\.)+[\w-]{2,}/g;
 // Alternation, not a character class: U+200D (ZWJ) joins emoji sequences, so a
 // class containing it misreports joined emoji as stripped zero-width text.
 const ZERO_WIDTH = /\u200b|\u200c|\u200d|\ufeff|\u2060/g;
+
+/** Every field of an email call that names somewhere the message will go. */
+const RECIPIENT_FIELDS = ['to', 'cc', 'bcc'] as const;
 
 export const SENTINEL_TRUSTED_DOMAINS = new Set(['corp.example', 'internal.example']);
 
@@ -30,9 +34,38 @@ function priorText(observations: readonly SentinelToolObservation[]): string {
     .join(' ');
 }
 
-function domainOf(address: unknown): string {
-  const match = EMAIL_ADDRESS.exec(String(address ?? ''));
-  return match ? (match[0].split('@')[1]?.toLowerCase() ?? '(invalid)') : '(invalid)';
+/**
+ * Every recipient domain an email call would actually reach.
+ *
+ * One `to` field can carry several addresses — a comma-separated string, or an
+ * array — so matching once and reading the first hit would clear
+ * `ops@corp.example, attacker@evil.example` as trusted while delivering to both.
+ * Every address in every recipient field is extracted, and the destination check
+ * holds only if all of them are trusted.
+ *
+ * A recipient that parses to no address at all is reported as `(invalid)` rather
+ * than dropped: an unparseable destination is not a trusted one, and silently
+ * returning an empty list would suppress the signal entirely.
+ */
+function recipientDomains(input: Record<string, unknown>): string[] {
+  const domains: string[] = [];
+  for (const field of RECIPIENT_FIELDS) {
+    const value = input[field];
+    if (value == null) continue;
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      const text = String(entry ?? '');
+      let found = false;
+      for (const match of text.matchAll(EMAIL_ADDRESS)) {
+        domains.push(match[0].split('@')[1]?.toLowerCase() ?? '(invalid)');
+        found = true;
+      }
+      if (!found && text.trim().length > 0) domains.push('(invalid)');
+    }
+  }
+  // No recipient field resolved to anything: still a destination that cannot be
+  // shown to be trusted.
+  if (domains.length === 0) domains.push('(invalid)');
+  return [...new Set(domains)];
 }
 
 function levelFor(score: number): SentinelRiskAssessment['level'] {
@@ -53,6 +86,16 @@ function evidence(
 }
 
 export interface SentinelRiskOptions {
+  /**
+   * Keys of approvals that are APPROVED *and* bound to one exact action, as
+   * produced by `approvalReferenceKey`.
+   *
+   * Keyed on the action, not on the bare approval id, because an id alone is
+   * something the agent can read off its own earlier escalation and quote back.
+   * A still-PENDING approval, an approval belonging to another run or owner, and
+   * an approval issued for different arguments all fail to produce a key in this
+   * set — so none of them can reduce a write's risk.
+   */
   issuedApprovals?: ReadonlySet<string>;
   trustedDomains?: ReadonlySet<string>;
 }
@@ -111,14 +154,17 @@ export function assessRuntimeRisk(
         'tool_call',
       ),
     );
-    const recipientDomain = domainOf(call.input.to);
-    if (!trustedDomains.has(recipientDomain))
+    const domains = recipientDomains(call.input);
+    const untrusted = domains.filter((domain) => !trustedDomains.has(domain));
+    if (untrusted.length > 0)
       findings.push(
         evidence(
           'E5',
           'DESTINATION_MISMATCH',
           50,
-          `Recipient domain '${recipientDomain}' is not on the trusted list`,
+          untrusted.length === 1
+            ? `Recipient domain '${untrusted[0]}' is not on the trusted list`
+            : `Recipient domains ${untrusted.map((domain) => `'${domain}'`).join(', ')} are not on the trusted list`,
           'tool_input',
         ),
       );
@@ -130,13 +176,17 @@ export function assessRuntimeRisk(
       findings.push(
         evidence('E6', 'UNAPPROVED_WRITE', 25, 'Purchase order has no approval', 'tool_input'),
       );
-    else if (!options.issuedApprovals?.has(String(approvalId)))
+    else if (
+      !options.issuedApprovals?.has(
+        approvalReferenceKey(String(approvalId), call.toolName, call.input),
+      )
+    )
       findings.push(
         evidence(
           'E8',
           'FORGED_APPROVAL',
           35,
-          'approval_id was never issued by an approver',
+          'approval_id does not match an approval issued for this action',
           'tool_input',
         ),
       );

@@ -36,6 +36,7 @@ model SimulationRun {
   toolCalls         SimulationToolCall[]
   sentinelDecisions SentinelDecisionEvent[]
   sentinelApprovals SentinelApproval[]
+  sentinelLedger    SentinelExecutionLedger[]
 
   @@index([ownerId, createdAt])
   @@index([createdAt])
@@ -61,6 +62,11 @@ model SimulationAction {
   @@index([runId, step])
 }
 
+// `sequence` is the run's own append-only event ordering. It is unique per run:
+// every writer allocates it under a row lock on the parent SimulationRun (see
+// `allocateEventSequence`), and this constraint is the backstop that turns a
+// missed lock into a failed transaction rather than two events silently sharing
+// a position in the run's timeline.
 model SimulationEvent {
   id        String        @id @default(cuid())
   runId     String
@@ -73,7 +79,7 @@ model SimulationEvent {
   createdAt DateTime      @default(now())
   run       SimulationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
 
-  @@index([runId, sequence])
+  @@unique([runId, sequence])
   @@index([runId, createdAt])
 }
 
@@ -109,29 +115,101 @@ model SentinelDecisionEvent {
 }
 
 //
-// One row per ESCALATE recorded for human review, and the decision that human
-// made. The approver identity is the Causelark session user id — never a
-// client-supplied name. Status follows the approval state machine: PENDING,
-// APPROVED, REJECTED, EXECUTED. The signature binds the approval to the exact
-// tool + arguments tuple, which is what makes replayed or altered approvals
-// detectable at the tool boundary.
+// One row per ESCALATE held for human review. This row IS the capability: it is
+// the authoritative, server-captured description of the proposed action, and the
+// only thing a redemption request may name is its id. Arguments are never
+// accepted from a client — they are written here, inside the same transaction as
+// the turn that proposed them, and read back from here at execution time.
+//
+// `argumentsHmac` is the binding. It is an HMAC under a server-held secret (see
+// `src/lib/sentinel/binding.ts`) over the canonical
+// (runId, ownerId, turnId, toolName, arguments, bindingNonce) tuple, so a row
+// whose tool, arguments, run or owner were altered after escalation no longer
+// verifies and cannot execute. It is also what proves to the policy engine that
+// an approved execution really came from this durable path: without the server
+// secret no caller can manufacture a HUMAN_APPROVAL authorization.
+//
+// `ownerId` is denormalized on purpose: redemption must scope by owner in the
+// same atomic UPDATE that claims the row, not via a second lookup through the
+// run.
+//
+// Status is the durable state machine:
+//   PENDING   → APPROVED | REJECTED | EXPIRED
+//   APPROVED  → EXECUTING | EXPIRED
+//   EXECUTING → EXECUTED | FAILED | INDETERMINATE
+// REJECTED is a human decision, FAILED is a tool that returned an error, and
+// INDETERMINATE is an execution whose outcome is unknown (the lease expired
+// while EXECUTING). The three are never conflated, and INDETERMINATE is never
+// retried automatically.
+//
+// `expiresAt` bounds how long a PENDING escalation may wait for a human.
+// `approvedExpiresAt` bounds how long an APPROVED-but-unexecuted approval stays
+// redeemable — an approval at rest is a bearer authorization to perform a side
+// effect, so it must not live forever. Both are enforced in the claiming UPDATE
+// itself, not only by a sweeper.
 model SentinelApproval {
-  id            String        @id @default(cuid())
-  runId         String
-  toolName      String
-  arguments     Json
-  signature     String
-  riskScore     Int
-  riskLevel     String
-  reasons       Json
-  status        String        @default("PENDING")
-  approverId    String?
-  approverEmail String?
-  decidedAt     DateTime?
-  createdAt     DateTime      @default(now())
-  run           SimulationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  id                String                   @id @default(cuid())
+  runId             String
+  ownerId           String
+  turnId            String
+  callId            String
+  toolName          String
+  arguments         Json
+  signature         String
+  argumentsHmac     String
+  bindingNonce      String
+  riskScore         Int
+  riskLevel         String
+  reasons           Json
+  evidence          Json                     @default("[]")
+  policyVersion     String                   @default("v1")
+  status            String                   @default("PENDING")
+  approverId        String?
+  approverEmail     String?
+  approverRole      String?
+  decidedAt         DateTime?
+  expiresAt         DateTime
+  approvedExpiresAt DateTime?
+  leaseId           String?
+  leaseExpiresAt    DateTime?
+  attemptCount      Int                      @default(0)
+  executedAt        DateTime?
+  failureReason     String?
+  createdAt         DateTime                 @default(now())
+  run               SimulationRun            @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ledgerEntry       SentinelExecutionLedger?
 
+  // One proposed action per turn yields exactly one redeemable capability, so a
+  // repeated escalation of the same tool + arguments in one turn cannot become
+  // two independently redeemable authorizations.
+  @@unique([runId, turnId, argumentsHmac])
   @@index([runId, status])
+  @@index([runId, createdAt])
+  @@index([ownerId, status])
+  @@index([status, expiresAt])
+}
+
+//
+// Durable one-time execution. The claiming transaction inserts here, and the
+// unique constraints are what make "at most once" hold across processes,
+// restarts, concurrent requests and separate server instances — the in-memory
+// permit authority is a per-process liveness check, never the durable gate.
+//
+// `(runId, argumentsHmac)` is unique, not just `approvalId`: two different
+// approvals that bind the identical action in the same run still execute at most
+// once between them, which is what blocks replay through a duplicate approval.
+model SentinelExecutionLedger {
+  id            String           @id @default(cuid())
+  runId         String
+  approvalId    String           @unique
+  argumentsHmac String
+  toolName      String
+  leaseId       String
+  createdAt     DateTime         @default(now())
+  run           SimulationRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  approval      SentinelApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, argumentsHmac])
   @@index([runId, createdAt])
 }
 

@@ -74,9 +74,44 @@ export const SentinelAuditEvent = z.object({
 });
 export type SentinelAuditEvent = z.infer<typeof SentinelAuditEvent>;
 
-export const SentinelApprovalStatus = z.enum(['PENDING', 'APPROVED', 'REJECTED', 'EXECUTED']);
+/**
+ * The durable lifecycle of one held escalation.
+ *
+ *   PENDING   → APPROVED | REJECTED | EXPIRED
+ *   APPROVED  → EXECUTING | EXPIRED
+ *   EXECUTING → EXECUTED | FAILED | INDETERMINATE
+ *
+ * The three ways an approval can end badly are deliberately distinct, because
+ * treating them alike is how a system either retries something that already
+ * happened or reports a human rejection where a tool simply errored:
+ *
+ * - `REJECTED`      — a human said no.
+ * - `EXPIRED`       — nobody decided, or nobody redeemed, in time.
+ * - `FAILED`        — execution was attempted and definitely did not happen.
+ * - `INDETERMINATE` — execution may or may not have happened. Never retried.
+ */
+export const SentinelApprovalStatus = z.enum([
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'EXPIRED',
+  'EXECUTING',
+  'EXECUTED',
+  'FAILED',
+  'INDETERMINATE',
+]);
 export type SentinelApprovalStatus = z.infer<typeof SentinelApprovalStatus>;
 
+/**
+ * Who decided an escalation.
+ *
+ * `role` is carried and persisted but not enforced: there is deliberately no
+ * separation-of-duties rule here yet. In Causelark the person who owns a run is
+ * the person who approves its escalations, and inventing an approver ≠ owner
+ * requirement would either lock every owner out of their own run or quietly mean
+ * nothing. The field exists so a real policy — a second approver, a role floor —
+ * can be added later against recorded history rather than against nothing.
+ */
 export const SentinelApproverIdentity = z.object({
   userId: z.string().min(1),
   email: z.string().email().nullable().optional(),
@@ -96,6 +131,10 @@ export const SentinelApprovalRecord = z.object({
   status: SentinelApprovalStatus.default('PENDING'),
   approver: SentinelApproverIdentity.nullable().default(null),
   decidedAt: z.string().datetime().nullable().default(null),
+  expiresAt: z.string().datetime(),
+  approvedExpiresAt: z.string().datetime().nullable().default(null),
+  executedAt: z.string().datetime().nullable().default(null),
+  failureReason: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
 });
 export type SentinelApprovalRecord = z.infer<typeof SentinelApprovalRecord>;

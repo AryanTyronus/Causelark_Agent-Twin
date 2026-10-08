@@ -329,6 +329,10 @@ describe('a comparison adds no storage of its own', () => {
       // Sentinel's runtime-security tables are additive beside the run's own
       // records; they hold no comparison, benchmark or report data.
       '20261005000000_add_sentinel_security_tables',
+      // Likewise the durable approval capability and its execution ledger: they
+      // describe held tool calls and whether one has executed, which is a fact
+      // about a single run's security, not about any comparison.
+      '20261006000000_sentinel_durable_approvals',
     ]);
     for (const entry of migrations) expect(entry).not.toMatch(/comparison|benchmark|report/i);
   });

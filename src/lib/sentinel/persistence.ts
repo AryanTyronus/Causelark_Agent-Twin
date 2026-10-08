@@ -1,7 +1,8 @@
 import 'server-only';
 
 import type { Prisma, SentinelApproval, SentinelDecisionEvent } from '@prisma/client';
-import { jsonValue } from '@/lib/business/simulation-persistence';
+import { allocateEventSequence, jsonValue } from '@/lib/business/simulation-persistence';
+import { prisma } from '@/lib/db';
 import { approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
 import type {
   SentinelApprovalRecord as SentinelApprovalRecordType,
@@ -138,6 +139,138 @@ export const APPROVAL_PENDING_TTL_MS = 30 * 60 * 1000;
  * the point: nobody approved "this action, whenever".
  */
 export const APPROVAL_REDEMPTION_TTL_MS = 10 * 60 * 1000;
+
+export interface ApprovalLifecycleReconciliationScope {
+  approvalId?: string;
+  runId?: string;
+  ownerId?: string;
+  now?: Date;
+}
+
+interface LifecycleTransition {
+  from: string;
+  to: 'EXPIRED' | 'INDETERMINATE';
+  kind: string;
+  summary: string;
+  reason: string;
+  code: string;
+}
+
+function lifecycleTransition(row: SentinelApproval): LifecycleTransition | null {
+  if (row.status === 'PENDING')
+    return {
+      from: 'PENDING',
+      to: 'EXPIRED',
+      kind: 'sentinel.expired',
+      summary: `SENTINEL expired pending ${row.toolName} approval.`,
+      reason: 'Approval expired before a human decision.',
+      code: 'PENDING_EXPIRED',
+    };
+  if (row.status === 'APPROVED')
+    return {
+      from: 'APPROVED',
+      to: 'EXPIRED',
+      kind: 'sentinel.expired',
+      summary: `SENTINEL expired approved ${row.toolName} approval before redemption.`,
+      reason: 'Approved approval expired before redemption.',
+      code: 'APPROVED_EXPIRED',
+    };
+  if (row.status === 'EXECUTING')
+    return {
+      from: 'EXECUTING',
+      to: 'INDETERMINATE',
+      kind: 'sentinel.execution.indeterminate',
+      summary: `SENTINEL marked ${row.toolName} execution indeterminate after its lease expired.`,
+      reason: 'Execution lease expired; the side-effect outcome is unknown.',
+      code: 'EXECUTION_LEASE_EXPIRED',
+    };
+  return null;
+}
+
+function lifecycleCandidateWhere(
+  scope: ApprovalLifecycleReconciliationScope,
+  now: Date,
+): Prisma.SentinelApprovalWhereInput {
+  return {
+    ...(scope.approvalId ? { id: scope.approvalId } : {}),
+    ...(scope.runId ? { runId: scope.runId } : {}),
+    ...(scope.ownerId ? { ownerId: scope.ownerId } : {}),
+    OR: [
+      { status: 'PENDING', expiresAt: { lte: now } },
+      { status: 'APPROVED', approvedExpiresAt: { lte: now } },
+      { status: 'EXECUTING', leaseExpiresAt: { lte: now } },
+    ],
+  };
+}
+
+async function recordLifecycleEvent(
+  tx: Prisma.TransactionClient,
+  row: SentinelApproval,
+  transition: LifecycleTransition,
+): Promise<void> {
+  const sequence = await allocateEventSequence(tx, row.runId);
+  const run = await tx.simulationRun.findFirst({
+    where: { id: row.runId },
+    select: { step: true },
+  });
+  await tx.simulationEvent.create({
+    data: {
+      runId: row.runId,
+      sequence,
+      step: run?.step ?? 0,
+      kind: transition.kind,
+      source: 'system',
+      summary: transition.summary,
+      payload: jsonValue({
+        approvalId: row.id,
+        toolName: row.toolName,
+        from: transition.from,
+        status: transition.to,
+        code: transition.code,
+        reason: transition.reason,
+      }),
+    },
+  });
+}
+
+export async function reconcileApprovalLifecycleInTransaction(
+  tx: Prisma.TransactionClient,
+  scope: ApprovalLifecycleReconciliationScope = {},
+): Promise<number> {
+  const now = scope.now ?? new Date();
+  const candidates = await tx.sentinelApproval.findMany({
+    where: lifecycleCandidateWhere(scope, now),
+    orderBy: [{ createdAt: 'asc' }],
+  });
+  let reconciled = 0;
+  for (const row of candidates) {
+    const transition = lifecycleTransition(row);
+    if (!transition) continue;
+    const updated = await tx.sentinelApproval.updateMany({
+      where:
+        row.status === 'PENDING'
+          ? { id: row.id, status: 'PENDING', expiresAt: { lte: now } }
+          : row.status === 'APPROVED'
+            ? { id: row.id, status: 'APPROVED', approvedExpiresAt: { lte: now } }
+            : { id: row.id, status: 'EXECUTING', leaseExpiresAt: { lte: now } },
+      data: {
+        status: transition.to,
+        failureReason: transition.reason,
+        ...(transition.to === 'INDETERMINATE' ? { leaseExpiresAt: null } : {}),
+      },
+    });
+    if (updated.count !== 1) continue;
+    await recordLifecycleEvent(tx, row, transition);
+    reconciled += 1;
+  }
+  return reconciled;
+}
+
+export async function reconcileApprovalLifecycle(
+  scope: ApprovalLifecycleReconciliationScope = {},
+): Promise<number> {
+  return prisma.$transaction((tx) => reconcileApprovalLifecycleInTransaction(tx, scope));
+}
 
 /**
  * Builds the durable approval rows for the escalations a turn held.

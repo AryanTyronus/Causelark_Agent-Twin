@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import { loadRun } from '@/lib/business/simulation-persistence';
 import { prisma } from '@/lib/db';
 import { requireAuth, type SessionUser } from '@/lib/require-auth';
-import { toApprovalRecord } from '@/lib/sentinel/persistence';
+import { reconcileApprovalLifecycle, toApprovalRecord } from '@/lib/sentinel/persistence';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,6 +27,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
   const run = await loadRun(runId, user.id);
   if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 });
 
+  await reconcileApprovalLifecycle({ runId, ownerId: user.id });
   const rows = await prisma.sentinelApproval.findMany({
     where: { runId },
     orderBy: [{ createdAt: 'asc' }],

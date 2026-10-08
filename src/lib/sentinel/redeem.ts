@@ -8,7 +8,10 @@ import type { SessionUser } from '@/lib/require-auth';
 import { verifyApprovalBinding } from '@/lib/sentinel/binding';
 import { createBoundaryExecutor } from '@/lib/sentinel/boundary';
 import type { SentinelToolCall } from '@/lib/sentinel/contracts';
-import { decisionRowsFromAudit } from '@/lib/sentinel/persistence';
+import {
+  decisionRowsFromAudit,
+  reconcileApprovalLifecycleInTransaction,
+} from '@/lib/sentinel/persistence';
 import {
   type ApprovalAuthorizationVerifier,
   type SentinelAuthorizedStatus,
@@ -113,6 +116,12 @@ async function claimApproval(
   try {
     return await prisma.$transaction(
       async (tx) => {
+        await reconcileApprovalLifecycleInTransaction(tx, {
+          approvalId,
+          ownerId,
+          ...(expectedRunId ? { runId: expectedRunId } : {}),
+          now,
+        });
         const row = await tx.sentinelApproval.findFirst({
           where: {
             id: approvalId,
@@ -135,9 +144,13 @@ async function claimApproval(
           return {
             kind: 'REFUSED' as const,
             result: refusal(
-              row.status === 'EXECUTED' || row.status === 'EXECUTING'
-                ? 'ALREADY_REDEEMED'
-                : 'INVALID_STATE',
+              row.status === 'EXPIRED'
+                ? 'EXPIRED'
+                : row.status === 'EXECUTED' ||
+                    row.status === 'EXECUTING' ||
+                    row.status === 'INDETERMINATE'
+                  ? 'ALREADY_REDEEMED'
+                  : 'INVALID_STATE',
               `Approval is ${row.status}, not APPROVED`,
               approvalId,
             ),

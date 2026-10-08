@@ -95,11 +95,22 @@ vi.mock('@/lib/db', () => {
   /** Scalar equality, plus the `{ gt }` form the TTL checks use. */
   function matches(row: Record<string, unknown>, where: Where): boolean {
     for (const [key, expected] of Object.entries(where)) {
-      const actual = row[key];
-      if (expected && typeof expected === 'object' && 'gt' in expected) {
-        const bound = (expected as { gt: Date }).gt;
-        if (!(actual instanceof Date) || actual.getTime() <= bound.getTime()) return false;
+      if (key === 'OR' && Array.isArray(expected)) {
+        if (!expected.some((branch) => matches(row, branch as Where))) return false;
         continue;
+      }
+      const actual = row[key];
+      if (expected && typeof expected === 'object') {
+        if ('gt' in expected) {
+          const bound = (expected as { gt: Date }).gt;
+          if (!(actual instanceof Date) || actual.getTime() <= bound.getTime()) return false;
+          continue;
+        }
+        if ('lte' in expected) {
+          const bound = (expected as { lte: Date }).lte;
+          if (!(actual instanceof Date) || actual.getTime() > bound.getTime()) return false;
+          continue;
+        }
       }
       if (actual !== expected) return false;
     }
@@ -260,6 +271,7 @@ vi.mock('@/lib/db', () => {
 import type { SessionUser } from '@/lib/require-auth';
 import { approvalBinding } from '@/lib/sentinel/binding';
 import { signatureFor } from '@/lib/sentinel/permits';
+import { reconcileApprovalLifecycle } from '@/lib/sentinel/persistence';
 import { redeemApproval } from '@/lib/sentinel/redeem';
 import { registerSideEffectTool, resetSideEffectTools } from '@/lib/sentinel/side-effects';
 
@@ -467,7 +479,7 @@ describe('redeemApproval — state machine', () => {
 
     const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
 
-    expect(outcome.code).toBe('INVALID_STATE');
+    expect(outcome.code).toBe('EXPIRED');
     expect(executions).toHaveLength(0);
   });
 
@@ -555,7 +567,7 @@ describe('redeemApproval — expiry and run liveness', () => {
 
     expect(outcome.code).toBe('EXPIRED');
     expect(executions).toHaveLength(0);
-    expect(storedApproval()?.status).toBe('APPROVED');
+    expect(storedApproval()?.status).toBe('EXPIRED');
   });
 
   it('refuses an approval with no redemption deadline recorded', async () => {
@@ -599,6 +611,148 @@ describe('redeemApproval — expiry and run liveness', () => {
     expect(outcome.code).toBe('RUN_NOT_EXECUTABLE');
     expect(executions).toHaveLength(0);
     expect(storedApproval()?.status).toBe('APPROVED');
+  });
+});
+
+describe('SENTINEL approval lifecycle reconciliation', () => {
+  it('moves expired PENDING approvals to EXPIRED and records an expiration event', async () => {
+    seedApproval({
+      status: 'PENDING',
+      decidedAt: null,
+      approvedExpiresAt: null,
+      expiresAt: new Date(Date.now() - 1_000),
+    });
+
+    const count = await reconcileApprovalLifecycle({ runId: RUN_ID, ownerId: OWNER.id });
+
+    expect(count).toBe(1);
+    expect(storedApproval()?.status).toBe('EXPIRED');
+    expect(storedApproval()?.failureReason).toMatch(/before a human decision/i);
+    expect(mocks.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'sentinel.expired',
+        source: 'system',
+        payload: expect.objectContaining({
+          approvalId: 'approval-1',
+          from: 'PENDING',
+          status: 'EXPIRED',
+          code: 'PENDING_EXPIRED',
+        }),
+      }),
+    );
+  });
+
+  it('moves expired APPROVED approvals to EXPIRED and records an expiration event', async () => {
+    seedApproval({ approvedExpiresAt: new Date(Date.now() - 1_000) });
+
+    const count = await reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id });
+
+    expect(count).toBe(1);
+    expect(storedApproval()?.status).toBe('EXPIRED');
+    expect(storedApproval()?.failureReason).toMatch(/before redemption/i);
+    expect(mocks.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'sentinel.expired',
+        payload: expect.objectContaining({
+          from: 'APPROVED',
+          status: 'EXPIRED',
+          code: 'APPROVED_EXPIRED',
+        }),
+      }),
+    );
+  });
+
+  it('moves expired EXECUTING leases to INDETERMINATE and records a distinct event', async () => {
+    seedApproval({
+      status: 'EXECUTING',
+      leaseId: 'lease-stale',
+      leaseExpiresAt: new Date(Date.now() - 1_000),
+    });
+
+    const count = await reconcileApprovalLifecycle({ runId: RUN_ID, ownerId: OWNER.id });
+
+    expect(count).toBe(1);
+    expect(storedApproval()?.status).toBe('INDETERMINATE');
+    expect(storedApproval()?.failureReason).toMatch(/outcome is unknown/i);
+    expect(storedApproval()?.leaseExpiresAt).toBeNull();
+    expect(mocks.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'sentinel.execution.indeterminate',
+        payload: expect.objectContaining({
+          from: 'EXECUTING',
+          status: 'INDETERMINATE',
+          code: 'EXECUTION_LEASE_EXPIRED',
+        }),
+      }),
+    );
+  });
+
+  it('never retries an approval reconciled to INDETERMINATE', async () => {
+    seedApproval({
+      status: 'EXECUTING',
+      leaseId: 'lease-stale',
+      leaseExpiresAt: new Date(Date.now() - 1_000),
+    });
+
+    await reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id });
+    const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+
+    expect(outcome.code).toBe('ALREADY_REDEEMED');
+    expect(executions).toHaveLength(0);
+    expect(storedApproval()?.status).toBe('INDETERMINATE');
+  });
+
+  it('is safe under concurrent reconciliation', async () => {
+    seedApproval({ approvedExpiresAt: new Date(Date.now() - 1_000) });
+
+    const results = await Promise.all([
+      reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id }),
+      reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id }),
+    ]);
+
+    expect(results.sort()).toEqual([0, 1]);
+    expect(storedApproval()?.status).toBe('EXPIRED');
+    expect(
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.expired'),
+    ).toHaveLength(1);
+  });
+
+  it('expires instead of redeeming when redemption races with the approval deadline', async () => {
+    seedApproval({ approvedExpiresAt: new Date(Date.now() - 1_000) });
+
+    const [redemption, cleanup] = await Promise.all([
+      redeemApproval('approval-1', OWNER, { runId: RUN_ID }),
+      reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id }),
+    ]);
+
+    expect(redemption.code).toBe('EXPIRED');
+    expect([0, 1]).toContain(cleanup);
+    expect(storedApproval()?.status).toBe('EXPIRED');
+    expect(
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.expired'),
+    ).toHaveLength(1);
+    expect(executions).toHaveLength(0);
+  });
+
+  it('does not mark an actively executing approval stale during concurrent cleanup', async () => {
+    seedApproval();
+    resetSideEffectTools();
+    registerSideEffectTool(TOOL, async (args) => {
+      executions.push(args);
+      await reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id });
+      return { delivered: true };
+    });
+
+    const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+
+    expect(outcome.status).toBe('EXECUTED');
+    expect(storedApproval()?.status).toBe('EXECUTED');
+    expect(executions).toHaveLength(1);
+    expect(
+      (mocks.events as EventRow[]).filter(
+        (event) => event.kind === 'sentinel.execution.indeterminate',
+      ),
+    ).toHaveLength(0);
   });
 });
 

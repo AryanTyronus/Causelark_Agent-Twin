@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { allocateEventSequence, jsonValue, loadRun } from '@/lib/business/simulation-persistence';
 import { prisma } from '@/lib/db';
 import { requireAuth, type SessionUser } from '@/lib/require-auth';
-import { APPROVAL_REDEMPTION_TTL_MS, toApprovalRecord } from '@/lib/sentinel/persistence';
+import {
+  APPROVAL_REDEMPTION_TTL_MS,
+  reconcileApprovalLifecycle,
+  toApprovalRecord,
+} from '@/lib/sentinel/persistence';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,6 +97,7 @@ export async function POST(
   const run = await loadRun(runId, user.id);
   if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 });
 
+  await reconcileApprovalLifecycle({ approvalId, runId, ownerId: user.id });
   const row = await prisma.sentinelApproval.findFirst({ where: { id: approvalId, runId } });
   if (!row) return NextResponse.json({ error: 'Approval not found' }, { status: 404 });
 
@@ -155,7 +160,7 @@ export async function POST(
     // Either already decided, or the escalation's TTL ran out. Reported apart so
     // an operator is not told a stale escalation was someone else's decision.
     const current = await prisma.sentinelApproval.findFirst({ where: { id: approvalId, runId } });
-    if (current?.status === 'PENDING')
+    if (current?.status === 'PENDING' || current?.status === 'EXPIRED')
       return NextResponse.json({ error: 'Approval has expired' }, { status: 409 });
     return NextResponse.json({ error: 'Approval already decided' }, { status: 409 });
   }

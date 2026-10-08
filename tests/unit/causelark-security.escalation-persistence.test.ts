@@ -48,7 +48,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/env', () => ({
   env: {
-    BETTER_AUTH_SECRET: 'test-session-secret-for-sentinel-binding',
+    BETTER_AUTH_SECRET: 'test-session-secret-for-causelark-security-binding',
     AGENT_PROVIDER: 'bedrock',
   },
 }));
@@ -166,20 +166,20 @@ vi.mock('@/lib/db', () => {
 // A turn that escalated. The engine is real: it reached ESCALATE through
 // `intercept`, so `escalationSnapshot()` is its own record rather than a fixture.
 vi.mock('@/lib/agent/resource-agent', async () => {
-  const { createCauselarkToolGuard } = await import('@/lib/sentinel/tool-guard');
+  const { createCauselarkToolGuard } = await import('@/lib/causelark-security/tool-guard');
   const { createInitialSimulationState } = await import('@/lib/business/simulation');
   return {
     async runResourceAgentTurn(input: {
       identity?: { runId: string; ownerId: string; turnId: string };
     }) {
       const state = createInitialSimulationState('resource-routing', 'complete-delivery', 9182);
-      const sentinel = createCauselarkToolGuard({
+      const security = createCauselarkToolGuard({
         runId: input.identity?.runId ?? '',
         allowlistedTools: ['send_email'],
         sideEffectTools: ['send_email'],
         approvalRequiredTools: ['send_email'],
       });
-      await sentinel.policy.intercept({
+      await security.policy.intercept({
         callId: `${input.identity?.runId}-${input.identity?.turnId}-send_email-1`,
         toolName: 'send_email',
         input: { to: 'ops@corp.example', subject: 'quote', body: 'comparison' },
@@ -195,7 +195,7 @@ vi.mock('@/lib/agent/resource-agent', async () => {
           tools: [],
           getState: () => state,
           getOutcomes: () => [],
-          sentinel,
+          security,
         },
         provider: {
           metadata: {
@@ -213,10 +213,13 @@ vi.mock('@/lib/agent/resource-agent', async () => {
 
 import { runTurn } from '@/lib/agent/run-turn';
 import { createInitialSimulationState, DEFAULT_CONFIGURATION } from '@/lib/business/simulation';
-import { verifyApprovalBinding } from '@/lib/sentinel/binding';
-import { signatureFor } from '@/lib/sentinel/permits';
-import { APPROVAL_PENDING_TTL_MS, approvalRowsFromEscalations } from '@/lib/sentinel/persistence';
-import { SentinelPolicyEngine } from '@/lib/sentinel/policy';
+import { verifyApprovalBinding } from '@/lib/causelark-security/binding';
+import { signatureFor } from '@/lib/causelark-security/permits';
+import {
+  APPROVAL_PENDING_TTL_MS,
+  approvalRowsFromEscalations,
+} from '@/lib/causelark-security/persistence';
+import { CauselarkSecurityPolicyEngine } from '@/lib/causelark-security/policy';
 
 interface ApprovalInput {
   runId: string;
@@ -287,7 +290,7 @@ beforeEach(() => {
 
 /** An engine that has actually escalated one action. */
 async function escalatedEngine(input: Record<string, unknown> = EMAIL_ARGS) {
-  const engine = new SentinelPolicyEngine({
+  const engine = new CauselarkSecurityPolicyEngine({
     runId: IDENTITY.runId,
     allowlistedTools: ['send_email'],
     sideEffectTools: ['send_email'],
@@ -491,7 +494,7 @@ describe('runTurn persistence of escalations', () => {
     await runTurn('db-run-1', 'user-1');
 
     const escalated = (mocks.events as EventRow[]).find(
-      (event) => event.kind === 'sentinel.escalated',
+      (event) => event.kind === 'causelark.security.escalated',
     );
     expect(escalated).toBeDefined();
     expect(escalated?.payload).toMatchObject({ toolName: 'send_email' });

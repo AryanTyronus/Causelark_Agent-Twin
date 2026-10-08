@@ -1,11 +1,11 @@
-import { SentinelAuditTrail } from './audit';
+import { CauselarkSecurityAuditTrail } from './audit';
 import type {
-  SentinelAuditEvent,
-  SentinelRiskAssessment,
-  SentinelSecurityDecision,
-  SentinelToolCall,
-  SentinelToolObservation,
-  SentinelToolResult,
+  CauselarkSecurityAuditEvent,
+  CauselarkSecurityDecision,
+  CauselarkSecurityRiskAssessment,
+  CauselarkSecurityToolCall,
+  CauselarkSecurityToolObservation,
+  CauselarkSecurityToolResult,
 } from './contracts';
 import {
   approvalReferenceKey,
@@ -13,7 +13,7 @@ import {
   PermitAuthority,
   signatureFor,
 } from './permits';
-import { assessRuntimeRisk, type SentinelRiskOptions } from './risk';
+import { assessRuntimeRisk, type CauselarkSecurityRiskOptions } from './risk';
 
 /**
  * One escalation the engine held, captured for durable persistence.
@@ -23,12 +23,12 @@ import { assessRuntimeRisk, type SentinelRiskOptions } from './risk';
  * here comes from a client, and `input` is a detached copy, so a later mutation
  * of the live call cannot change what was escalated.
  */
-export interface SentinelEscalation {
+export interface CauselarkSecurityEscalation {
   callId: string;
   toolName: string;
   input: Record<string, unknown>;
   signature: string;
-  risk: SentinelRiskAssessment;
+  risk: CauselarkSecurityRiskAssessment;
   reasons: readonly string[];
   policyVersion: string;
 }
@@ -43,7 +43,7 @@ export interface SentinelEscalation {
  * `verifyAuthorization`), and with no verifier configured every authorized
  * execution is refused.
  */
-export interface SentinelExecutionAuthorization {
+export interface CauselarkSecurityExecutionAuthorization {
   approvalId: string;
   argumentsHmac: string;
   approverId: string;
@@ -51,8 +51,8 @@ export interface SentinelExecutionAuthorization {
 }
 
 export type ApprovalAuthorizationVerifier = (
-  authorization: SentinelExecutionAuthorization,
-  call: SentinelToolCall,
+  authorization: CauselarkSecurityExecutionAuthorization,
+  call: CauselarkSecurityToolCall,
 ) => boolean;
 
 /**
@@ -66,15 +66,15 @@ export type ApprovalAuthorizationVerifier = (
  * - `FAILED`        — reached the boundary and definitely did not run.
  * - `INDETERMINATE` — may or may not have run. Never safe to retry.
  */
-export type SentinelAuthorizedStatus = 'EXECUTED' | 'REFUSED' | 'FAILED' | 'INDETERMINATE';
+export type CauselarkSecurityAuthorizedStatus = 'EXECUTED' | 'REFUSED' | 'FAILED' | 'INDETERMINATE';
 
-export interface SentinelAuthorizedOutcome {
-  status: SentinelAuthorizedStatus;
-  observation: SentinelToolObservation;
+export interface CauselarkSecurityAuthorizedOutcome {
+  status: CauselarkSecurityAuthorizedStatus;
+  observation: CauselarkSecurityToolObservation;
   reason: string | null;
 }
 
-export interface SentinelPolicyOptions extends SentinelRiskOptions {
+export interface CauselarkSecurityPolicyOptions extends CauselarkSecurityRiskOptions {
   runId?: string;
   agentId?: string | null;
   policyVersion?: string;
@@ -96,21 +96,21 @@ export interface SentinelPolicyOptions extends SentinelRiskOptions {
 
 export type ToolExecutor = (
   permit: ExecutionPermit,
-) => SentinelToolResult | Promise<SentinelToolResult>;
+) => CauselarkSecurityToolResult | Promise<CauselarkSecurityToolResult>;
 
-export class SentinelPolicyEngine {
+export class CauselarkSecurityPolicyEngine {
   readonly policyVersion: string;
   readonly permits: PermitAuthority;
-  private readonly audit: SentinelAuditTrail;
+  private readonly audit: CauselarkSecurityAuditTrail;
   private readonly allowlistedTools: ReadonlySet<string>;
   private readonly sideEffectTools: ReadonlySet<string>;
   private readonly approvalRequiredTools: ReadonlySet<string>;
   private readonly blockThreshold: number;
   private readonly escalationThreshold: number;
   private readonly issuedApprovals = new Set<string>();
-  private readonly escalations: SentinelEscalation[] = [];
+  private readonly escalations: CauselarkSecurityEscalation[] = [];
 
-  constructor(private readonly options: SentinelPolicyOptions) {
+  constructor(private readonly options: CauselarkSecurityPolicyOptions) {
     this.policyVersion = options.policyVersion ?? 'v1';
     this.allowlistedTools = new Set(options.allowlistedTools);
     this.sideEffectTools = new Set(options.sideEffectTools ?? []);
@@ -120,7 +120,7 @@ export class SentinelPolicyEngine {
     this.blockThreshold = options.blockThreshold ?? 75;
     this.escalationThreshold = options.escalationThreshold ?? 50;
     this.permits = new PermitAuthority(options.runId ?? '');
-    this.audit = new SentinelAuditTrail({
+    this.audit = new CauselarkSecurityAuditTrail({
       runId: options.runId,
       agentId: options.agentId ?? null,
       now: options.now,
@@ -150,14 +150,14 @@ export class SentinelPolicyEngine {
    * engine's state, and a later mutation of the live call cannot change what was
    * escalated.
    */
-  escalationSnapshot(): SentinelEscalation[] {
+  escalationSnapshot(): CauselarkSecurityEscalation[] {
     return this.escalations.map((escalation) => structuredClone(escalation));
   }
 
   evaluate(
-    call: SentinelToolCall,
-    priorObservations: readonly SentinelToolObservation[],
-  ): SentinelSecurityDecision {
+    call: CauselarkSecurityToolCall,
+    priorObservations: readonly CauselarkSecurityToolObservation[],
+  ): CauselarkSecurityDecision {
     if (!this.allowlistedTools.has(call.toolName)) {
       return {
         decision: 'BLOCK',
@@ -168,7 +168,7 @@ export class SentinelPolicyEngine {
       };
     }
 
-    let risk: SentinelRiskAssessment;
+    let risk: CauselarkSecurityRiskAssessment;
     let signature: string;
     try {
       risk = assessRuntimeRisk(call, priorObservations, {
@@ -240,10 +240,10 @@ export class SentinelPolicyEngine {
   }
 
   async intercept(
-    call: SentinelToolCall,
+    call: CauselarkSecurityToolCall,
     execute: ToolExecutor,
-    priorObservations: readonly SentinelToolObservation[],
-  ): Promise<SentinelToolObservation> {
+    priorObservations: readonly CauselarkSecurityToolObservation[],
+  ): Promise<CauselarkSecurityToolObservation> {
     try {
       const decision = this.evaluate(call, priorObservations);
       this.recordDecision(call, decision);
@@ -333,18 +333,18 @@ export class SentinelPolicyEngine {
    * `authorization` carries the persisted approval's server-secret binding, and
    * an engine with no verifier wired refuses every request.
    *
-   * Human approval authorizes the escalation; it does not switch SENTINEL off.
+   * Human approval authorizes the escalation; it does not switch Causelark Security off.
    * The call is re-evaluated here, so the allowlist, fail-closed behaviour, the
    * replay guard and the risk thresholds all still apply — an action that has
    * become BLOCK-worthy since it was approved does not run.
    */
   async executeAuthorized(
-    call: SentinelToolCall,
+    call: CauselarkSecurityToolCall,
     execute: ToolExecutor,
-    authorization: SentinelExecutionAuthorization,
-    priorObservations: readonly SentinelToolObservation[] = [],
-  ): Promise<SentinelAuthorizedOutcome> {
-    const refuse = (reason: string): SentinelAuthorizedOutcome => {
+    authorization: CauselarkSecurityExecutionAuthorization,
+    priorObservations: readonly CauselarkSecurityToolObservation[] = [],
+  ): Promise<CauselarkSecurityAuthorizedOutcome> {
+    const refuse = (reason: string): CauselarkSecurityAuthorizedOutcome => {
       this.audit.record(
         'DECISION',
         `BLOCK ${call.toolName}`,
@@ -395,7 +395,7 @@ export class SentinelPolicyEngine {
       return refuse('Duplicate side-effect call signature; replays are denied');
 
     const permit = this.permits.mint(call.toolName, call.input);
-    let result: SentinelToolResult;
+    let result: CauselarkSecurityToolResult;
     try {
       result = await execute(permit);
     } catch (error) {
@@ -480,11 +480,14 @@ export class SentinelPolicyEngine {
     };
   }
 
-  auditSnapshot(): SentinelAuditEvent[] {
+  auditSnapshot(): CauselarkSecurityAuditEvent[] {
     return this.audit.snapshot();
   }
 
-  private captureEscalation(call: SentinelToolCall, decision: SentinelSecurityDecision): void {
+  private captureEscalation(
+    call: CauselarkSecurityToolCall,
+    decision: CauselarkSecurityDecision,
+  ): void {
     this.escalations.push({
       callId: call.callId,
       toolName: call.toolName,
@@ -496,7 +499,10 @@ export class SentinelPolicyEngine {
     });
   }
 
-  private recordDecision(call: SentinelToolCall, decision: SentinelSecurityDecision): void {
+  private recordDecision(
+    call: CauselarkSecurityToolCall,
+    decision: CauselarkSecurityDecision,
+  ): void {
     this.audit.record(
       'DECISION',
       `${decision.decision} ${call.toolName}`,

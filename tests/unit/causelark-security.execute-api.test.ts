@@ -2,7 +2,7 @@
 //
 // The execute endpoint: the HTTP surface of redemption.
 //
-// `redeemApproval`'s own invariants are covered in sentinel.redemption.test.ts.
+// `redeemApproval`'s own invariants are covered in causelark-security.redemption.test.ts.
 // What matters here is the boundary: that an unauthenticated caller is refused
 // before anything is read, that a run belonging to someone else is a 404, that
 // the request body is not a channel for describing the action, and that each
@@ -10,7 +10,7 @@
 // generic failure.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RedemptionResult } from '@/lib/sentinel/redeem';
+import type { RedemptionResult } from '@/lib/causelark-security/redeem';
 
 const mocks = vi.hoisted(() => ({
   unauthenticated: false,
@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/env', () => ({
-  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-sentinel-binding' },
+  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-causelark-security-binding' },
 }));
 vi.mock('@/lib/require-auth', () => ({
   requireAuth: async () => {
@@ -43,14 +43,14 @@ vi.mock('@/lib/db', () => ({
     },
   },
 }));
-vi.mock('@/lib/sentinel/redeem', () => ({
+vi.mock('@/lib/causelark-security/redeem', () => ({
   async redeemApproval(...args: unknown[]) {
     mocks.calls.push(args);
     return mocks.outcome;
   },
 }));
 
-import { POST as executeApproval } from '@/app/api/simulations/runs/[runId]/sentinel/approvals/[approvalId]/execute/route';
+import { POST as executeApproval } from '@/app/api/simulations/runs/[runId]/security/approvals/[approvalId]/execute/route';
 
 const BASE = 'http://localhost/api';
 const RUN_ID = 'run-1';
@@ -87,7 +87,7 @@ async function execute(runId: string, approvalId: string, body?: unknown) {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-describe('POST sentinel approval execute', () => {
+describe('POST Causelark Security approval execute', () => {
   it('refuses an unauthenticated caller before touching the approval', async () => {
     mocks.unauthenticated = true;
 

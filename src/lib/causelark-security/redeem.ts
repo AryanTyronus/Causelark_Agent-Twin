@@ -3,21 +3,21 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type SentinelApproval } from '@prisma/client';
 import { allocateEventSequence, jsonValue } from '@/lib/business/simulation-persistence';
-import { prisma } from '@/lib/db';
-import type { SessionUser } from '@/lib/require-auth';
-import { verifyApprovalBinding } from '@/lib/sentinel/binding';
-import { createBoundaryExecutor } from '@/lib/sentinel/boundary';
-import type { SentinelToolCall } from '@/lib/sentinel/contracts';
+import { verifyApprovalBinding } from '@/lib/causelark-security/binding';
+import { createBoundaryExecutor } from '@/lib/causelark-security/boundary';
+import type { CauselarkSecurityToolCall } from '@/lib/causelark-security/contracts';
 import {
   decisionRowsFromAudit,
   reconcileApprovalLifecycleInTransaction,
-} from '@/lib/sentinel/persistence';
+} from '@/lib/causelark-security/persistence';
 import {
   type ApprovalAuthorizationVerifier,
-  type SentinelAuthorizedStatus,
-  SentinelPolicyEngine,
-} from '@/lib/sentinel/policy';
-import { sideEffectTool, sideEffectToolNames } from '@/lib/sentinel/side-effects';
+  type CauselarkSecurityAuthorizedStatus,
+  CauselarkSecurityPolicyEngine,
+} from '@/lib/causelark-security/policy';
+import { sideEffectTool, sideEffectToolNames } from '@/lib/causelark-security/side-effects';
+import { prisma } from '@/lib/db';
+import type { SessionUser } from '@/lib/require-auth';
 
 //
 // The one path from a human approval to a real side effect.
@@ -26,7 +26,7 @@ import { sideEffectTool, sideEffectToolNames } from '@/lib/sentinel/side-effects
 // supplies an approval id and an authenticated session, and nothing else — no
 // tool name, no arguments, no signature, no permit, no approver identity. There
 // is deliberately no parameter through which a request could describe a
-// different action than the one SENTINEL held and a human approved.
+// different action than the one Causelark Security held and a human approved.
 //
 // The ordering below is the security argument, so it is worth stating plainly:
 // the row is read and checked, the row is atomically claimed, the claim is
@@ -48,7 +48,7 @@ const TERMINAL_RUN_STATUSES = new Set([
 /** How long a redemption may hold its lease before the outcome is unknown. */
 const LEASE_TTL_MS = 2 * 60 * 1000;
 
-export type RedemptionStatus = SentinelAuthorizedStatus | 'REFUSED';
+export type RedemptionStatus = CauselarkSecurityAuthorizedStatus | 'REFUSED';
 
 export interface RedemptionResult {
   status: RedemptionStatus;
@@ -365,7 +365,7 @@ export async function redeemApproval(
       authorization.argumentsHmac,
     );
   };
-  const engine = new SentinelPolicyEngine({
+  const engine = new CauselarkSecurityPolicyEngine({
     runId: row.runId,
     allowlistedTools: registered,
     sideEffectTools: registered,
@@ -378,13 +378,13 @@ export async function redeemApproval(
   // anything else.
   engine.registerApprovedAction(row.id, row.toolName, args);
 
-  const call: SentinelToolCall = {
+  const call: CauselarkSecurityToolCall = {
     callId: row.callId,
     toolName: row.toolName,
     // Reconstructed from the persisted row — the authoritative description of
     // what a human approved.
     input: args,
-    source: 'sentinel_approved',
+    source: 'causelark_security_approved',
     derivedFrom: [],
     runId: row.runId,
     agentId: null,
@@ -449,7 +449,7 @@ async function finalize(
   row: SentinelApproval,
   leaseId: string,
   result: RedemptionResult,
-  engine?: SentinelPolicyEngine,
+  engine?: CauselarkSecurityPolicyEngine,
 ): Promise<RedemptionResult> {
   const status =
     result.status === 'EXECUTED'
@@ -475,7 +475,7 @@ async function finalize(
     // underneath us — the lifecycle reconciler marked its expired lease
     // INDETERMINATE, or another attempt holds it — so this attempt's outcome is
     // not the row's outcome, and nothing about it may be written. An
-    // `sentinel.executed` entry here would put the timeline and the approval row
+    // `causelark.security.executed` entry here would put the timeline and the approval row
     // in direct contradiction, which is precisely the disagreement the
     // reconciliation pass exists to resolve. Nothing is written at all, decision
     // rows included: the durable record keeps the single story the row tells.
@@ -492,12 +492,15 @@ async function finalize(
         runId: row.runId,
         sequence,
         step: run?.step ?? 0,
-        kind: result.status === 'EXECUTED' ? 'sentinel.executed' : 'sentinel.execution.failed',
+        kind:
+          result.status === 'EXECUTED'
+            ? 'causelark.security.executed'
+            : 'causelark.security.execution.failed',
         source: 'system',
         summary:
           result.status === 'EXECUTED'
-            ? `SENTINEL executed approved ${row.toolName}.`
-            : `SENTINEL did not execute ${row.toolName}: ${result.reason ?? status}.`,
+            ? `Causelark Security executed approved ${row.toolName}.`
+            : `Causelark Security did not execute ${row.toolName}: ${result.reason ?? status}.`,
         payload: jsonValue({
           approvalId: row.id,
           toolName: row.toolName,

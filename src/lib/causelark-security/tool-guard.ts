@@ -1,12 +1,12 @@
 import type { Tool } from '@strands-agents/sdk';
 import { createBoundaryExecutor } from './boundary';
 import type {
-  SentinelAuditEvent,
-  SentinelSecurityDecision,
-  SentinelToolCall,
-  SentinelToolObservation,
+  CauselarkSecurityAuditEvent,
+  CauselarkSecurityDecision,
+  CauselarkSecurityToolCall,
+  CauselarkSecurityToolObservation,
 } from './contracts';
-import { SentinelPolicyEngine, type SentinelPolicyOptions } from './policy';
+import { CauselarkSecurityPolicyEngine, type CauselarkSecurityPolicyOptions } from './policy';
 
 interface InvokableTool {
   invoke(input?: unknown, context?: unknown): Promise<unknown>;
@@ -22,7 +22,7 @@ interface InvokableTool {
  * the policy and `original.invoke` see, so there is nothing left to swap.
  *
  * Returns null for an input that cannot be detached. The caller refuses the call:
- * arguments SENTINEL cannot hold still are arguments it cannot authorize.
+ * arguments Causelark Security cannot hold still are arguments it cannot authorize.
  */
 function boundInput(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -34,24 +34,24 @@ function boundInput(value: unknown): Record<string, unknown> | null {
 }
 
 export interface GuardedToolbox {
-  policy: SentinelPolicyEngine;
-  record: (observation: SentinelToolObservation) => void;
-  recordDecision: (decision: SentinelSecurityDecision) => void;
-  observations: () => SentinelToolObservation[];
-  audit: () => SentinelAuditEvent[];
-  decisions: () => SentinelSecurityDecision[];
-  lastDecision: () => SentinelSecurityDecision | null;
+  policy: CauselarkSecurityPolicyEngine;
+  record: (observation: CauselarkSecurityToolObservation) => void;
+  recordDecision: (decision: CauselarkSecurityDecision) => void;
+  observations: () => CauselarkSecurityToolObservation[];
+  audit: () => CauselarkSecurityAuditEvent[];
+  decisions: () => CauselarkSecurityDecision[];
+  lastDecision: () => CauselarkSecurityDecision | null;
 }
 
 export function createCauselarkToolGuard(
-  options: Omit<SentinelPolicyOptions, 'allowlistedTools'> & {
+  options: Omit<CauselarkSecurityPolicyOptions, 'allowlistedTools'> & {
     allowlistedTools: readonly string[];
   },
 ): GuardedToolbox {
-  const policy = new SentinelPolicyEngine(options);
-  const observations: SentinelToolObservation[] = [];
-  const decisions: SentinelSecurityDecision[] = [];
-  let lastDecision: SentinelSecurityDecision | null = null;
+  const policy = new CauselarkSecurityPolicyEngine(options);
+  const observations: CauselarkSecurityToolObservation[] = [];
+  const decisions: CauselarkSecurityDecision[] = [];
+  let lastDecision: CauselarkSecurityDecision | null = null;
 
   return {
     policy,
@@ -72,9 +72,9 @@ export function createCauselarkToolGuard(
 function blockedResponse(decision: string, toolName: string) {
   return {
     accepted: false,
-    blockedBySentinel: true,
+    blockedBySecurity: true,
     decision,
-    observation: `SENTINEL ${decision}: ${toolName} was not executed.`,
+    observation: `Causelark Security ${decision}: ${toolName} was not executed.`,
     stateDiff: {},
   };
 }
@@ -93,7 +93,7 @@ export function guardTool(
     // One snapshot for the whole decision: the call identity, the provenance
     // chain and both policy reads describe the same trajectory.
     const prior = guard.observations();
-    const call: SentinelToolCall = {
+    const call: CauselarkSecurityToolCall = {
       callId: [
         metadata.runId ?? 'run',
         metadata.turnId ?? 'turn',

@@ -2,9 +2,9 @@ import 'server-only';
 
 import { NextResponse } from 'next/server';
 import { loadRun } from '@/lib/business/simulation-persistence';
+import { reconcileApprovalLifecycle, toApprovalRecord } from '@/lib/causelark-security/persistence';
 import { prisma } from '@/lib/db';
 import { requireAuth, type SessionUser } from '@/lib/require-auth';
-import { reconcileApprovalLifecycle, toApprovalRecord } from '@/lib/sentinel/persistence';
 
 export const dynamic = 'force-dynamic';
 

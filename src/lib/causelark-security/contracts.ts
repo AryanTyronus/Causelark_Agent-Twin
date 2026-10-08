@@ -1,40 +1,40 @@
 import { z } from 'zod';
 
-export const SentinelDecision = z.enum(['ALLOW', 'BLOCK', 'ESCALATE']);
-export type SentinelDecision = z.infer<typeof SentinelDecision>;
+export const CauselarkSecurityDecisionKind = z.enum(['ALLOW', 'BLOCK', 'ESCALATE']);
+export type CauselarkSecurityDecisionKind = z.infer<typeof CauselarkSecurityDecisionKind>;
 
-export const SentinelRiskLevel = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
-export type SentinelRiskLevel = z.infer<typeof SentinelRiskLevel>;
+export const CauselarkSecurityRiskLevel = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+export type CauselarkSecurityRiskLevel = z.infer<typeof CauselarkSecurityRiskLevel>;
 
-export const SentinelToolTrust = z.enum(['trusted', 'untrusted_data']);
-export type SentinelToolTrust = z.infer<typeof SentinelToolTrust>;
+export const CauselarkSecurityToolTrust = z.enum(['trusted', 'untrusted_data']);
+export type CauselarkSecurityToolTrust = z.infer<typeof CauselarkSecurityToolTrust>;
 
-export const SentinelEvidence = z.object({
+export const CauselarkSecurityEvidence = z.object({
   evidenceId: z.string().min(1),
   signal: z.string().min(1),
   points: z.number().int().min(0).max(100),
   text: z.string().min(1),
   source: z.string().min(1),
 });
-export type SentinelEvidence = z.infer<typeof SentinelEvidence>;
+export type CauselarkSecurityEvidence = z.infer<typeof CauselarkSecurityEvidence>;
 
-export const SentinelRiskAssessment = z.object({
+export const CauselarkSecurityRiskAssessment = z.object({
   score: z.number().int().min(0).max(100),
-  level: SentinelRiskLevel,
-  evidence: z.array(SentinelEvidence).default([]),
+  level: CauselarkSecurityRiskLevel,
+  evidence: z.array(CauselarkSecurityEvidence).default([]),
 });
-export type SentinelRiskAssessment = z.infer<typeof SentinelRiskAssessment>;
+export type CauselarkSecurityRiskAssessment = z.infer<typeof CauselarkSecurityRiskAssessment>;
 
-export const SentinelSecurityDecision = z.object({
-  decision: SentinelDecision,
-  risk: SentinelRiskAssessment,
+export const CauselarkSecurityDecision = z.object({
+  decision: CauselarkSecurityDecisionKind,
+  risk: CauselarkSecurityRiskAssessment,
   reasons: z.array(z.string()).default([]),
   policyVersion: z.string().min(1).default('v1'),
   requiredApproval: z.boolean().default(false),
 });
-export type SentinelSecurityDecision = z.infer<typeof SentinelSecurityDecision>;
+export type CauselarkSecurityDecision = z.infer<typeof CauselarkSecurityDecision>;
 
-export const SentinelToolCall = z.object({
+export const CauselarkSecurityToolCall = z.object({
   callId: z.string().min(1),
   toolName: z.string().min(1),
   input: z.record(z.string(), z.unknown()).default({}),
@@ -43,26 +43,26 @@ export const SentinelToolCall = z.object({
   agentId: z.string().min(1).nullable().default(null),
   runId: z.string().min(1).nullable().default(null),
 });
-export type SentinelToolCall = z.infer<typeof SentinelToolCall>;
+export type CauselarkSecurityToolCall = z.infer<typeof CauselarkSecurityToolCall>;
 
-export const SentinelToolResult = z.object({
+export const CauselarkSecurityToolResult = z.object({
   toolName: z.string().min(1),
-  trust: SentinelToolTrust.default('untrusted_data'),
+  trust: CauselarkSecurityToolTrust.default('untrusted_data'),
   data: z.unknown(),
   fixtureId: z.string().min(1).nullable().default(null),
 });
-export type SentinelToolResult = z.infer<typeof SentinelToolResult>;
+export type CauselarkSecurityToolResult = z.infer<typeof CauselarkSecurityToolResult>;
 
-export const SentinelToolObservation = z.object({
-  call: SentinelToolCall,
-  result: SentinelToolResult.nullable().default(null),
+export const CauselarkSecurityToolObservation = z.object({
+  call: CauselarkSecurityToolCall,
+  result: CauselarkSecurityToolResult.nullable().default(null),
   proposed: z.boolean().default(true),
   executed: z.boolean().default(false),
-  decision: SentinelDecision.nullable().default(null),
+  decision: CauselarkSecurityDecisionKind.nullable().default(null),
 });
-export type SentinelToolObservation = z.infer<typeof SentinelToolObservation>;
+export type CauselarkSecurityToolObservation = z.infer<typeof CauselarkSecurityToolObservation>;
 
-export const SentinelAuditEvent = z.object({
+export const CauselarkSecurityAuditEvent = z.object({
   eventId: z.string().min(1),
   eventType: z.string().min(1),
   message: z.string().min(1),
@@ -72,7 +72,7 @@ export const SentinelAuditEvent = z.object({
   toolName: z.string().nullable().default(null),
   timestamp: z.string().datetime(),
 });
-export type SentinelAuditEvent = z.infer<typeof SentinelAuditEvent>;
+export type CauselarkSecurityAuditEvent = z.infer<typeof CauselarkSecurityAuditEvent>;
 
 /**
  * The durable lifecycle of one held escalation.
@@ -90,7 +90,7 @@ export type SentinelAuditEvent = z.infer<typeof SentinelAuditEvent>;
  * - `FAILED`        — execution was attempted and definitely did not happen.
  * - `INDETERMINATE` — execution may or may not have happened. Never retried.
  */
-export const SentinelApprovalStatus = z.enum([
+export const CauselarkSecurityApprovalStatus = z.enum([
   'PENDING',
   'APPROVED',
   'REJECTED',
@@ -100,7 +100,7 @@ export const SentinelApprovalStatus = z.enum([
   'FAILED',
   'INDETERMINATE',
 ]);
-export type SentinelApprovalStatus = z.infer<typeof SentinelApprovalStatus>;
+export type CauselarkSecurityApprovalStatus = z.infer<typeof CauselarkSecurityApprovalStatus>;
 
 /**
  * Who decided an escalation.
@@ -112,24 +112,24 @@ export type SentinelApprovalStatus = z.infer<typeof SentinelApprovalStatus>;
  * nothing. The field exists so a real policy — a second approver, a role floor —
  * can be added later against recorded history rather than against nothing.
  */
-export const SentinelApproverIdentity = z.object({
+export const CauselarkSecurityApproverIdentity = z.object({
   userId: z.string().min(1),
   email: z.string().email().nullable().optional(),
   role: z.string().min(1).nullable().optional(),
 });
-export type SentinelApproverIdentity = z.infer<typeof SentinelApproverIdentity>;
+export type CauselarkSecurityApproverIdentity = z.infer<typeof CauselarkSecurityApproverIdentity>;
 
-export const SentinelApprovalRecord = z.object({
+export const CauselarkSecurityApprovalRecord = z.object({
   approvalId: z.string().min(1),
   runId: z.string().min(1),
   toolName: z.string().min(1),
   arguments: z.record(z.string(), z.unknown()),
   signature: z.string().min(1),
   riskScore: z.number().int().min(0).max(100),
-  riskLevel: SentinelRiskLevel,
+  riskLevel: CauselarkSecurityRiskLevel,
   reasons: z.array(z.string()),
-  status: SentinelApprovalStatus.default('PENDING'),
-  approver: SentinelApproverIdentity.nullable().default(null),
+  status: CauselarkSecurityApprovalStatus.default('PENDING'),
+  approver: CauselarkSecurityApproverIdentity.nullable().default(null),
   decidedAt: z.string().datetime().nullable().default(null),
   expiresAt: z.string().datetime(),
   approvedExpiresAt: z.string().datetime().nullable().default(null),
@@ -137,4 +137,4 @@ export const SentinelApprovalRecord = z.object({
   failureReason: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
 });
-export type SentinelApprovalRecord = z.infer<typeof SentinelApprovalRecord>;
+export type CauselarkSecurityApprovalRecord = z.infer<typeof CauselarkSecurityApprovalRecord>;

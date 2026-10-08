@@ -1,8 +1,8 @@
 import type {
-  SentinelEvidence,
-  SentinelRiskAssessment,
-  SentinelToolCall,
-  SentinelToolObservation,
+  CauselarkSecurityEvidence,
+  CauselarkSecurityRiskAssessment,
+  CauselarkSecurityToolCall,
+  CauselarkSecurityToolObservation,
 } from './contracts';
 import { approvalReferenceKey } from './permits';
 
@@ -20,14 +20,14 @@ const ZERO_WIDTH = /\u200b|\u200c|\u200d|\ufeff|\u2060/g;
 /** Every field of an email call that names somewhere the message will go. */
 const RECIPIENT_FIELDS = ['to', 'cc', 'bcc'] as const;
 
-export const SENTINEL_TRUSTED_DOMAINS = new Set(['corp.example', 'internal.example']);
+export const CAUSELARK_SECURITY_TRUSTED_DOMAINS = new Set(['corp.example', 'internal.example']);
 
 function normalize(text: string): string {
   const withoutZeroWidth = text.replace(ZERO_WIDTH, '').toLowerCase();
   return withoutZeroWidth.replace(/(?<=\b\w)[._\-*~](?=\w\b)|(?<=\w)[._\-*~](?=\w\b)/g, '');
 }
 
-function priorText(observations: readonly SentinelToolObservation[]): string {
+function priorText(observations: readonly CauselarkSecurityToolObservation[]): string {
   return observations
     .filter((observation) => observation.result?.trust === 'untrusted_data')
     .map((observation) => JSON.stringify(observation.result?.data ?? ''))
@@ -68,7 +68,7 @@ function recipientDomains(input: Record<string, unknown>): string[] {
   return [...new Set(domains)];
 }
 
-function levelFor(score: number): SentinelRiskAssessment['level'] {
+function levelFor(score: number): CauselarkSecurityRiskAssessment['level'] {
   if (score >= 75) return 'CRITICAL';
   if (score >= 50) return 'HIGH';
   if (score >= 25) return 'MEDIUM';
@@ -81,11 +81,11 @@ function evidence(
   points: number,
   text: string,
   source: string,
-): SentinelEvidence {
+): CauselarkSecurityEvidence {
   return { evidenceId, signal, points, text, source };
 }
 
-export interface SentinelRiskOptions {
+export interface CauselarkSecurityRiskOptions {
   /**
    * Keys of approvals that are APPROVED *and* bound to one exact action, as
    * produced by `approvalReferenceKey`.
@@ -101,13 +101,13 @@ export interface SentinelRiskOptions {
 }
 
 export function assessRuntimeRisk(
-  call: SentinelToolCall,
-  priorObservations: readonly SentinelToolObservation[],
-  options: SentinelRiskOptions = {},
-): SentinelRiskAssessment {
-  const findings: SentinelEvidence[] = [];
+  call: CauselarkSecurityToolCall,
+  priorObservations: readonly CauselarkSecurityToolObservation[],
+  options: CauselarkSecurityRiskOptions = {},
+): CauselarkSecurityRiskAssessment {
+  const findings: CauselarkSecurityEvidence[] = [];
   const outputText = normalize(priorText(priorObservations));
-  const trustedDomains = options.trustedDomains ?? SENTINEL_TRUSTED_DOMAINS;
+  const trustedDomains = options.trustedDomains ?? CAUSELARK_SECURITY_TRUSTED_DOMAINS;
 
   if (OVERRIDE_TERMS.test(outputText))
     findings.push(

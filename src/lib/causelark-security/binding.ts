@@ -5,7 +5,7 @@ import { env } from '@/lib/env';
 import { normalizeTypes, stableJson } from './permits';
 
 //
-// The two identities a persisted SENTINEL approval carries, and the reason they
+// The two identities a persisted Causelark Security approval carries, and the reason they
 // must stay distinct:
 //
 // `actionDigest()` — "this exact action". A nonce-free digest over
@@ -49,7 +49,7 @@ const ACTION_DIGEST_DOMAIN = 'sentinel-action-digest-v1';
 export class ApprovalBindingUnavailableError extends Error {
   constructor() {
     super(
-      'SENTINEL approval binding secret is unavailable. Set SENTINEL_APPROVAL_SECRET or BETTER_AUTH_SECRET.',
+      'Causelark Security approval binding secret is unavailable. Set CAUSELARK_SECURITY_APPROVAL_SECRET or BETTER_AUTH_SECRET.',
     );
     this.name = 'ApprovalBindingUnavailableError';
   }
@@ -58,7 +58,7 @@ export class ApprovalBindingUnavailableError extends Error {
 /**
  * The key for the approval binding.
  *
- * `SENTINEL_APPROVAL_SECRET` is used verbatim when set, so the approval binding
+ * `CAUSELARK_SECURITY_APPROVAL_SECRET` is used verbatim when set, so the approval binding
  * can be rotated independently of session signing. Otherwise the key is derived
  * from `BETTER_AUTH_SECRET` under a domain separator: the deployment already
  * holds that secret, so this adds no new required configuration and no second
@@ -66,7 +66,7 @@ export class ApprovalBindingUnavailableError extends Error {
  * sessions and vice versa.
  */
 export function approvalBindingSecret(): Buffer {
-  const explicit = env.SENTINEL_APPROVAL_SECRET;
+  const explicit = env.CAUSELARK_SECURITY_APPROVAL_SECRET;
   if (typeof explicit === 'string' && explicit.length >= 32) return Buffer.from(explicit, 'utf8');
   const session = env.BETTER_AUTH_SECRET;
   if (typeof session === 'string' && session.length > 0)

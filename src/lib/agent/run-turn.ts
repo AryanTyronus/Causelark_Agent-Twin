@@ -17,6 +17,10 @@ import {
   toDetail,
 } from '@/lib/business/simulation-persistence';
 import {
+  approvalRowsFromEscalations,
+  decisionRowsFromAudit,
+} from '@/lib/causelark-security/persistence';
+import {
   SimulationConfiguration,
   SimulationObjectiveKey,
   SimulationState,
@@ -24,7 +28,6 @@ import {
 import { prisma } from '@/lib/db';
 import { env } from '@/lib/env';
 import { getSimulationStatus, simulationEnvironmentFor } from '@/lib/environments/registry';
-import { approvalRowsFromEscalations, decisionRowsFromAudit } from '@/lib/sentinel/persistence';
 
 export class TurnConflictError extends Error {
   constructor() {
@@ -82,7 +85,7 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
     if (!objectiveKey.success)
       throw new AgentProviderError('provider_error', 'Simulation objective is unavailable.');
     const objective = environment.objectiveDescription(objectiveKey.data);
-    // The turn's own durable identity. SENTINEL binds anything it holds for
+    // The turn's own durable identity. Causelark Security binds anything it holds for
     // review to this `(runId, ownerId, turnId)`, so an escalation is attributable
     // to one run, one owner and one turn — and a repeat of the same proposed
     // action within the turn resolves to the same approval rather than to a
@@ -246,7 +249,7 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
       // process and is visible to the approval endpoints.
       const decisionRows = decisionRowsFromAudit(
         runId,
-        agentRun.toolbox.sentinel.audit(),
+        agentRun.toolbox.security.audit(),
         await tx.sentinelDecisionEvent.count({ where: { runId } }),
       );
       if (decisionRows.length) await tx.sentinelDecisionEvent.createMany({ data: decisionRows });
@@ -260,7 +263,7 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
       // secret, so no request could ever describe a different action.
       const approvalRows = approvalRowsFromEscalations(
         identity,
-        agentRun.toolbox.sentinel.policy.escalationSnapshot(),
+        agentRun.toolbox.security.policy.escalationSnapshot(),
         new Date(),
       );
       if (approvalRows.length)
@@ -271,9 +274,9 @@ export async function runTurn(runId: string, ownerId: string, options: TurnOptio
       for (const row of decisionRows) {
         if (row.decision !== 'ESCALATE') continue;
         event(
-          'sentinel.escalated',
+          'causelark.security.escalated',
           'system',
-          `SENTINEL held ${row.toolName} for review.`,
+          `Causelark Security held ${row.toolName} for review.`,
           { toolName: row.toolName, riskScore: row.riskScore, riskLevel: row.riskLevel },
           state.step,
         );

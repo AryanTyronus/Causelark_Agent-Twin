@@ -3,13 +3,13 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { allocateEventSequence, jsonValue, loadRun } from '@/lib/business/simulation-persistence';
-import { prisma } from '@/lib/db';
-import { requireAuth, type SessionUser } from '@/lib/require-auth';
 import {
   APPROVAL_REDEMPTION_TTL_MS,
   reconcileApprovalLifecycle,
   toApprovalRecord,
-} from '@/lib/sentinel/persistence';
+} from '@/lib/causelark-security/persistence';
+import { prisma } from '@/lib/db';
+import { requireAuth, type SessionUser } from '@/lib/require-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -131,7 +131,7 @@ export async function POST(
         approverId: user.id,
         approverEmail: user.email ?? null,
         // Carried for the audit trail, not enforced: see the note on
-        // `SentinelApproverIdentity` about separation of duties.
+        // `CauselarkSecurityApproverIdentity` about separation of duties.
         approverRole: approverRole(user),
         decidedAt,
         // An approval is a bearer authorization to perform a real side effect,
@@ -149,7 +149,7 @@ export async function POST(
         runId,
         sequence,
         step: run.step,
-        kind: approve ? 'sentinel.approved' : 'sentinel.rejected',
+        kind: approve ? 'causelark.security.approved' : 'causelark.security.rejected',
         source: 'operator',
         summary: approve
           ? `Operator approved the held ${row.toolName} action.`

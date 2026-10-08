@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/env', () => ({
-  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-sentinel-binding' },
+  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-causelark-security-binding' },
 }));
 vi.mock('@/lib/require-auth', () => ({
   requireAuth: async () => {
@@ -170,12 +170,12 @@ vi.mock('@/lib/db', () => {
   return { prisma: client };
 });
 
-import { POST as decideApproval } from '@/app/api/simulations/runs/[runId]/sentinel/approvals/[approvalId]/route';
-import { GET as listApprovals } from '@/app/api/simulations/runs/[runId]/sentinel/approvals/route';
+import { POST as decideApproval } from '@/app/api/simulations/runs/[runId]/security/approvals/[approvalId]/route';
+import { GET as listApprovals } from '@/app/api/simulations/runs/[runId]/security/approvals/route';
 import { createInitialSimulationState, DEFAULT_CONFIGURATION } from '@/lib/business/simulation';
 import { loadRun } from '@/lib/business/simulation-persistence';
-import { approvalBinding } from '@/lib/sentinel/binding';
-import { signatureFor } from '@/lib/sentinel/permits';
+import { approvalBinding } from '@/lib/causelark-security/binding';
+import { signatureFor } from '@/lib/causelark-security/permits';
 
 const BASE = 'http://localhost/api';
 const RUN_ID = 'run-1';
@@ -294,7 +294,7 @@ async function decide(runId: string, approvalId: string, body: unknown) {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-describe('GET sentinel approvals', () => {
+describe('GET Causelark Security approvals', () => {
   it('refuses an unauthenticated caller', async () => {
     mocks.unauthenticated = true;
     const { status } = await list(RUN_ID);
@@ -316,7 +316,7 @@ describe('GET sentinel approvals', () => {
   });
 });
 
-describe('POST sentinel approval decision', () => {
+describe('POST Causelark Security approval decision', () => {
   it('refuses an unauthenticated caller without deciding anything', async () => {
     mocks.unauthenticated = true;
     const row = seedApproval('approval-1', RUN_ID);
@@ -348,7 +348,7 @@ describe('POST sentinel approval decision', () => {
     const row = storedApproval('approval-1');
     expect(row?.status).toBe('PENDING');
     expect(row?.approverId).toBeNull();
-    expect(mocks.events.some((event) => event.kind === 'sentinel.approved')).toBe(false);
+    expect(mocks.events.some((event) => event.kind === 'causelark.security.approved')).toBe(false);
   });
 
   it('rejects a request body that tries to name the approver', async () => {
@@ -471,7 +471,7 @@ describe('POST sentinel approval decision', () => {
   it("appends the decision to the run's own event timeline", async () => {
     seedApproval('approval-1', RUN_ID);
     await decide(RUN_ID, 'approval-1', { decision: 'reject' });
-    const event = mocks.events.find((entry) => entry.kind === 'sentinel.rejected');
+    const event = mocks.events.find((entry) => entry.kind === 'causelark.security.rejected');
     expect(event).toBeDefined();
     expect(event?.runId).toBe(RUN_ID);
     expect(event?.payload).toMatchObject({ toolName: 'send_email', approverId: 'user-1' });
@@ -488,7 +488,7 @@ describe('POST sentinel approval decision', () => {
     );
 
     expect(storedApproval('approval-1')?.status).toBe('PENDING');
-    expect(mocks.events.some((event) => event.kind === 'sentinel.approved')).toBe(false);
+    expect(mocks.events.some((event) => event.kind === 'causelark.security.approved')).toBe(false);
   });
 
   it('numbers the decision event after the run’s existing timeline', async () => {
@@ -497,7 +497,7 @@ describe('POST sentinel approval decision', () => {
 
     await decide(RUN_ID, 'approval-1', { decision: 'approve' });
 
-    const event = mocks.events.find((entry) => entry.kind === 'sentinel.approved');
+    const event = mocks.events.find((entry) => entry.kind === 'causelark.security.approved');
     // Continues from the highest existing sequence rather than from a row count,
     // so a timeline with a gap in it does not collide.
     expect(event?.sequence).toBe(8);

@@ -84,7 +84,7 @@ model SimulationEvent {
 }
 
 //
-// SENTINEL runtime-security records for one simulation run.
+// Causelark Security runtime-security records for one simulation run.
 //
 // Runtime security risk and simulation/environment risk are separate concepts:
 // these rows record what the security layer decided about agent tool calls, not
@@ -122,7 +122,7 @@ model SentinelDecisionEvent {
 // the turn that proposed them, and read back from here at execution time.
 //
 // `argumentsHmac` is the binding. It is an HMAC under a server-held secret (see
-// `src/lib/sentinel/binding.ts`) over the canonical
+// `src/lib/causelark-security/binding.ts`) over the canonical
 // (runId, ownerId, turnId, toolName, arguments, bindingNonce) tuple, so a row
 // whose tool, arguments, run or owner were altered after escalation no longer
 // verifies and cannot execute. It is also what proves to the policy engine that
@@ -160,7 +160,7 @@ model SentinelApproval {
   // (runId, turnId, toolName, canonical arguments). Two rows describing the same
   // action always carry the same value, so it — not `argumentsHmac` — is what
   // the uniqueness constraints and the execution ledger key on. See the note
-  // above `@@unique` and `actionDigest()` in src/lib/sentinel/binding.ts.
+  // above `@@unique` and `actionDigest()` in src/lib/causelark-security/binding.ts.
   actionDigest      String
   // The authorization half: an HMAC over the same fields *plus* `bindingNonce`,
   // keyed on a server-held secret. Deliberately a different value from

@@ -1,5 +1,10 @@
 import { type Tool, tool } from '@strands-agents/sdk';
 import { z } from 'zod';
+import {
+  createCauselarkToolGuard,
+  type GuardedToolbox,
+  guardTool,
+} from '@/lib/causelark-security/tool-guard';
 import type {
   SimulationActionInput as SimulationActionInputType,
   SimulationState,
@@ -10,11 +15,6 @@ import {
   getSimulationStatus,
   simulationEnvironmentFor,
 } from '@/lib/environments/registry';
-import {
-  createCauselarkToolGuard,
-  type GuardedToolbox,
-  guardTool,
-} from '@/lib/sentinel/tool-guard';
 
 /** Upper bound on `request_action` attempts inside one bounded agent turn. */
 export const DEFAULT_MAX_ACTIONS_PER_TURN = 3;
@@ -23,7 +23,7 @@ export interface ResourceToolbox {
   tools: Tool[];
   getState: () => SimulationState;
   getOutcomes: () => SimulationAgentToolOutcome[];
-  sentinel: GuardedToolbox;
+  security: GuardedToolbox;
 }
 
 export interface ResourceToolboxOptions {
@@ -35,7 +35,7 @@ export interface ResourceToolboxOptions {
    * These are the real database identities, not the simulation seed. A seed is
    * reproducibility metadata — several runs may share one, and it is chosen by
    * whoever creates the run — so it can neither scope a security record to a run
-   * nor distinguish two runs' escalations. Anything SENTINEL persists has to be
+   * nor distinguish two runs' escalations. Anything Causelark Security persists has to be
    * attributable to one `SimulationRun.id` and one owner.
    *
    * Omitted, the guard still runs; it just cannot bind an escalation to a
@@ -173,7 +173,7 @@ export function createResourceTools(
   });
   const rawTools = [...observations, requestAction];
   const identity = options.identity;
-  const sentinel = createCauselarkToolGuard({
+  const security = createCauselarkToolGuard({
     runId: identity?.runId ?? '',
     allowlistedTools: rawTools.map((tool) => tool.name),
     // Simulation actions are guarded runtime tool calls, but they are not real
@@ -184,13 +184,13 @@ export function createResourceTools(
   });
   return {
     tools: rawTools.map((candidate) =>
-      guardTool(candidate, sentinel, {
+      guardTool(candidate, security, {
         runId: identity?.runId,
         turnId: identity?.turnId,
       }),
     ),
     getState: () => currentState,
     getOutcomes: () => [...outcomes],
-    sentinel,
+    security,
   };
 }

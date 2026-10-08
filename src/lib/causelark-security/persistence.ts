@@ -2,18 +2,18 @@ import 'server-only';
 
 import type { Prisma, SentinelApproval, SentinelDecisionEvent } from '@prisma/client';
 import { allocateEventSequence, jsonValue } from '@/lib/business/simulation-persistence';
-import { prisma } from '@/lib/db';
-import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
+import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/causelark-security/binding';
 import type {
-  SentinelApprovalRecord as SentinelApprovalRecordType,
-  SentinelAuditEvent,
-} from '@/lib/sentinel/contracts';
+  CauselarkSecurityApprovalRecord as CauselarkSecurityApprovalRecordType,
+  CauselarkSecurityAuditEvent,
+} from '@/lib/causelark-security/contracts';
 import {
-  SentinelApprovalRecord,
-  SentinelDecision,
-  SentinelRiskLevel,
-} from '@/lib/sentinel/contracts';
-import type { SentinelEscalation } from '@/lib/sentinel/policy';
+  CauselarkSecurityApprovalRecord,
+  CauselarkSecurityDecisionKind,
+  CauselarkSecurityRiskLevel,
+} from '@/lib/causelark-security/contracts';
+import type { CauselarkSecurityEscalation } from '@/lib/causelark-security/policy';
+import { prisma } from '@/lib/db';
 
 /**
  * The durable record of one run's security work.
@@ -55,8 +55,8 @@ export function toDecisionRow(
     level?: string;
     evidence?: unknown[];
   };
-  const decision = SentinelDecision.safeParse(data.decision);
-  const level = SentinelRiskLevel.safeParse(risk.level);
+  const decision = CauselarkSecurityDecisionKind.safeParse(data.decision);
+  const level = CauselarkSecurityRiskLevel.safeParse(risk.level);
   return {
     runId,
     sequence,
@@ -83,7 +83,7 @@ export function toDecisionRow(
  */
 export function decisionRowsFromAudit(
   runId: string,
-  auditEvents: readonly SentinelAuditEvent[],
+  auditEvents: readonly CauselarkSecurityAuditEvent[],
   firstSequence: number,
 ): Prisma.SentinelDecisionEventCreateManyInput[] {
   let sequence = firstSequence;
@@ -105,15 +105,15 @@ export function decisionRowsFromAudit(
   return rows;
 }
 
-export function toApprovalRecord(row: SentinelApproval): SentinelApprovalRecordType {
-  return SentinelApprovalRecord.parse({
+export function toApprovalRecord(row: SentinelApproval): CauselarkSecurityApprovalRecordType {
+  return CauselarkSecurityApprovalRecord.parse({
     approvalId: row.id,
     runId: row.runId,
     toolName: row.toolName,
     arguments: row.arguments,
     signature: row.signature,
     riskScore: row.riskScore,
-    riskLevel: SentinelRiskLevel.parse(row.riskLevel),
+    riskLevel: CauselarkSecurityRiskLevel.parse(row.riskLevel),
     reasons: row.reasons,
     status: row.status,
     approver:
@@ -161,8 +161,8 @@ function lifecycleTransition(row: SentinelApproval): LifecycleTransition | null 
     return {
       from: 'PENDING',
       to: 'EXPIRED',
-      kind: 'sentinel.expired',
-      summary: `SENTINEL expired pending ${row.toolName} approval.`,
+      kind: 'causelark.security.expired',
+      summary: `Causelark Security expired pending ${row.toolName} approval.`,
       reason: 'Approval expired before a human decision.',
       code: 'PENDING_EXPIRED',
     };
@@ -170,8 +170,8 @@ function lifecycleTransition(row: SentinelApproval): LifecycleTransition | null 
     return {
       from: 'APPROVED',
       to: 'EXPIRED',
-      kind: 'sentinel.expired',
-      summary: `SENTINEL expired approved ${row.toolName} approval before redemption.`,
+      kind: 'causelark.security.expired',
+      summary: `Causelark Security expired approved ${row.toolName} approval before redemption.`,
       reason: 'Approved approval expired before redemption.',
       code: 'APPROVED_EXPIRED',
     };
@@ -179,8 +179,8 @@ function lifecycleTransition(row: SentinelApproval): LifecycleTransition | null 
     return {
       from: 'EXECUTING',
       to: 'INDETERMINATE',
-      kind: 'sentinel.execution.indeterminate',
-      summary: `SENTINEL marked ${row.toolName} execution indeterminate after its lease expired.`,
+      kind: 'causelark.security.execution.indeterminate',
+      summary: `Causelark Security marked ${row.toolName} execution indeterminate after its lease expired.`,
       reason: 'Execution lease expired; the side-effect outcome is unknown.',
       code: 'EXECUTION_LEASE_EXPIRED',
     };
@@ -279,7 +279,7 @@ export async function reconcileApprovalLifecycle(
  * of what it refused to run, the identities come from the authenticated turn,
  * and the binding is computed here under the server secret. A client is never
  * consulted, so there is no request shape that could describe a different action
- * than the one SENTINEL actually held.
+ * than the one Causelark Security actually held.
  *
  * Each row carries both identities, and they are not interchangeable (see
  * ./binding.ts). `actionDigest` is the nonce-free identity of the action: every
@@ -297,7 +297,7 @@ export async function reconcileApprovalLifecycle(
  */
 export function approvalRowsFromEscalations(
   identity: { runId: string; ownerId: string; turnId: string },
-  escalations: readonly SentinelEscalation[],
+  escalations: readonly CauselarkSecurityEscalation[],
   now: Date,
 ): Prisma.SentinelApprovalCreateManyInput[] {
   return escalations.map((escalation) => {
@@ -342,9 +342,9 @@ export function toDecisionJson(row: SentinelDecisionEvent) {
     sequence: row.sequence,
     callId: row.callId,
     toolName: row.toolName,
-    decision: SentinelDecision.parse(row.decision),
+    decision: CauselarkSecurityDecisionKind.parse(row.decision),
     riskScore: row.riskScore,
-    riskLevel: SentinelRiskLevel.parse(row.riskLevel),
+    riskLevel: CauselarkSecurityRiskLevel.parse(row.riskLevel),
     reasons: row.reasons,
     evidence: row.evidence,
     requiredApproval: row.requiredApproval,

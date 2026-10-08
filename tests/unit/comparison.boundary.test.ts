@@ -326,8 +326,8 @@ describe('a comparison adds no storage of its own', () => {
       '20260612000000_add_better_auth_admin',
       '20260912000000_add_simulation_tables',
       '20260913000000_add_scenario_identity',
-      // Sentinel's runtime-security tables are additive beside the run's own
-      // records; they hold no comparison, benchmark or report data.
+      // Causelark Security's runtime-security tables are additive beside the
+      // run's own records; they hold no comparison, benchmark or report data.
       '20261005000000_add_sentinel_security_tables',
       // Likewise the durable approval capability and its execution ledger: they
       // describe held tool calls and whether one has executed, which is a fact

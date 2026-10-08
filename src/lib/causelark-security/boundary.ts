@@ -1,4 +1,4 @@
-import type { SentinelToolResult, SentinelToolTrust } from './contracts';
+import type { CauselarkSecurityToolResult, CauselarkSecurityToolTrust } from './contracts';
 import type { ExecutionPermit, PermitAuthority } from './permits';
 
 /**
@@ -16,7 +16,7 @@ import type { ExecutionPermit, PermitAuthority } from './permits';
 /** Raised when a permit does not authorize the call at the boundary. */
 export class PermitRejectedError extends Error {
   constructor(toolName: string) {
-    super(`SENTINEL permit was rejected at the ${toolName} boundary.`);
+    super(`Causelark Security permit was rejected at the ${toolName} boundary.`);
     this.name = 'PermitRejectedError';
   }
 }
@@ -33,13 +33,13 @@ export interface BoundaryOptions {
    */
   arguments: Record<string, unknown>;
   invoke: (args: Record<string, unknown>) => Promise<unknown>;
-  trust: SentinelToolTrust;
+  trust: CauselarkSecurityToolTrust;
   fixtureId: string;
 }
 
 export function createBoundaryExecutor(
   options: BoundaryOptions,
-): (permit: ExecutionPermit) => Promise<SentinelToolResult> {
+): (permit: ExecutionPermit) => Promise<CauselarkSecurityToolResult> {
   return async (permit) => {
     // Verify-and-burn, before anything happens. Consuming first is what makes
     // "the permit was consumed" mean "the tool was reached": if this throws, no

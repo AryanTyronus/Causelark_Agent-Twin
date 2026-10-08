@@ -88,7 +88,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/env', () => ({
-  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-sentinel-binding' },
+  env: { BETTER_AUTH_SECRET: 'test-session-secret-for-causelark-security-binding' },
 }));
 
 vi.mock('@/lib/db', () => {
@@ -276,20 +276,23 @@ vi.mock('@/lib/db', () => {
   return { prisma: client };
 });
 
+import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/causelark-security/binding';
+import { signatureFor } from '@/lib/causelark-security/permits';
+import {
+  approvalRowsFromEscalations,
+  reconcileApprovalLifecycle,
+} from '@/lib/causelark-security/persistence';
+import { CauselarkSecurityPolicyEngine } from '@/lib/causelark-security/policy';
+import { redeemApproval } from '@/lib/causelark-security/redeem';
+import {
+  registerSideEffectTool,
+  resetSideEffectTools,
+} from '@/lib/causelark-security/side-effects';
 // The mocked client, imported so a test can drive the real write path
 // (`createMany` with `skipDuplicates`) rather than assuming its effect.
 // biome-ignore lint/style/noRestrictedImports: test harness, not a client page; the module is mocked above.
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/require-auth';
-import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
-import { signatureFor } from '@/lib/sentinel/permits';
-import {
-  approvalRowsFromEscalations,
-  reconcileApprovalLifecycle,
-} from '@/lib/sentinel/persistence';
-import { SentinelPolicyEngine } from '@/lib/sentinel/policy';
-import { redeemApproval } from '@/lib/sentinel/redeem';
-import { registerSideEffectTool, resetSideEffectTools } from '@/lib/sentinel/side-effects';
 
 const RUN_ID = 'run-1';
 const OTHER_RUN_ID = 'run-2';
@@ -393,7 +396,7 @@ function approveStored(id = 'approval-1', decidedAt = new Date(Date.now() - 1_00
  * production path.
  */
 async function repeatedEscalations(args: Record<string, unknown>) {
-  const engine = new SentinelPolicyEngine({
+  const engine = new CauselarkSecurityPolicyEngine({
     runId: RUN_ID,
     allowlistedTools: [TOOL],
     sideEffectTools: [TOOL],
@@ -478,7 +481,9 @@ describe('redeemApproval — the authorized path', () => {
 
     await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
 
-    const event = (mocks.events as EventRow[]).find((row) => row.kind === 'sentinel.executed');
+    const event = (mocks.events as EventRow[]).find(
+      (row) => row.kind === 'causelark.security.executed',
+    );
     expect(event).toMatchObject({ runId: RUN_ID, step: 3 });
     expect(event?.payload).toMatchObject({ approvalId: 'approval-1', toolName: TOOL });
     expect(mocks.decisions.length).toBeGreaterThan(0);
@@ -687,7 +692,7 @@ describe('redeemApproval — expiry and run liveness', () => {
   });
 });
 
-describe('SENTINEL approval lifecycle reconciliation', () => {
+describe('Causelark Security approval lifecycle reconciliation', () => {
   it('moves expired PENDING approvals to EXPIRED and records an expiration event', async () => {
     seedApproval({
       status: 'PENDING',
@@ -703,7 +708,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect(storedApproval()?.failureReason).toMatch(/before a human decision/i);
     expect(mocks.events).toContainEqual(
       expect.objectContaining({
-        kind: 'sentinel.expired',
+        kind: 'causelark.security.expired',
         source: 'system',
         payload: expect.objectContaining({
           approvalId: 'approval-1',
@@ -725,7 +730,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect(storedApproval()?.failureReason).toMatch(/before redemption/i);
     expect(mocks.events).toContainEqual(
       expect.objectContaining({
-        kind: 'sentinel.expired',
+        kind: 'causelark.security.expired',
         payload: expect.objectContaining({
           from: 'APPROVED',
           status: 'EXPIRED',
@@ -750,7 +755,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect(storedApproval()?.leaseExpiresAt).toBeNull();
     expect(mocks.events).toContainEqual(
       expect.objectContaining({
-        kind: 'sentinel.execution.indeterminate',
+        kind: 'causelark.security.execution.indeterminate',
         payload: expect.objectContaining({
           from: 'EXECUTING',
           status: 'INDETERMINATE',
@@ -786,7 +791,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect(results.sort()).toEqual([0, 1]);
     expect(storedApproval()?.status).toBe('EXPIRED');
     expect(
-      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.expired'),
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'causelark.security.expired'),
     ).toHaveLength(1);
   });
 
@@ -802,7 +807,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect([0, 1]).toContain(cleanup);
     expect(storedApproval()?.status).toBe('EXPIRED');
     expect(
-      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.expired'),
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'causelark.security.expired'),
     ).toHaveLength(1);
     expect(executions).toHaveLength(0);
   });
@@ -823,7 +828,7 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
     expect(executions).toHaveLength(1);
     expect(
       (mocks.events as EventRow[]).filter(
-        (event) => event.kind === 'sentinel.execution.indeterminate',
+        (event) => event.kind === 'causelark.security.execution.indeterminate',
       ),
     ).toHaveLength(0);
   });
@@ -845,7 +850,7 @@ describe('redeemApproval — finalization against a concurrent reconciliation', 
     expect(storedApproval()?.status).toBe('EXECUTED');
     expect(executions).toHaveLength(1);
     expect(
-      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.executed'),
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'causelark.security.executed'),
     ).toHaveLength(1);
   });
 
@@ -873,15 +878,17 @@ describe('redeemApproval — finalization against a concurrent reconciliation', 
     expect(storedApproval()?.status).toBe('INDETERMINATE');
     expect(outcome.status).toBe('INDETERMINATE');
     expect(outcome.code).toBe('OUTCOME_UNKNOWN');
-    // Neither story is written by finalization: no `sentinel.executed` claiming
-    // it ran, and no `sentinel.execution.failed` claiming it did not. A failed
+    // Neither story is written by finalization: no `causelark.security.executed` claiming
+    // it ran, and no `causelark.security.execution.failed` claiming it did not. A failed
     // state here would be a lie that invites a retry of an action that may
     // already have happened. The single event on the timeline is the
     // reconciler's own, which is the honest record of an expired lease.
     const kinds = (mocks.events as EventRow[]).map((event) => event.kind);
-    expect(kinds).not.toContain('sentinel.executed');
-    expect(kinds).not.toContain('sentinel.execution.failed');
-    expect(kinds.filter((kind) => kind === 'sentinel.execution.indeterminate')).toHaveLength(1);
+    expect(kinds).not.toContain('causelark.security.executed');
+    expect(kinds).not.toContain('causelark.security.execution.failed');
+    expect(
+      kinds.filter((kind) => kind === 'causelark.security.execution.indeterminate'),
+    ).toHaveLength(1);
     expect(mocks.decisions).toHaveLength(0);
   });
 
@@ -940,12 +947,12 @@ describe('redeemApproval — finalization against a concurrent reconciliation', 
     expect(outcome.code).toBe('OUTCOME_UNKNOWN');
 
     // Nothing about the attempt is written when its guarded update did not
-    // succeed: no `sentinel.executed` claiming it happened, and no
-    // `sentinel.execution.failed` claiming it did not, and no decision rows
+    // succeed: no `causelark.security.executed` claiming it happened, and no
+    // `causelark.security.execution.failed` claiming it did not, and no decision rows
     // either. The claim's ledger entry is the one durable fact, and it stays.
     const kinds = (mocks.events as EventRow[]).map((event) => event.kind);
-    expect(kinds).not.toContain('sentinel.executed');
-    expect(kinds).not.toContain('sentinel.execution.failed');
+    expect(kinds).not.toContain('causelark.security.executed');
+    expect(kinds).not.toContain('causelark.security.execution.failed');
     expect(mocks.decisions).toHaveLength(0);
     expect(mocks.ledger).toHaveLength(1);
   });
@@ -1158,8 +1165,8 @@ describe('redeemApproval — durable one-time execution', () => {
     // A new process holds no in-memory permit or replay state at all, so only
     // the durable record can refuse this.
     vi.resetModules();
-    const restarted = await import('@/lib/sentinel/redeem');
-    const sideEffects = await import('@/lib/sentinel/side-effects');
+    const restarted = await import('@/lib/causelark-security/redeem');
+    const sideEffects = await import('@/lib/causelark-security/side-effects');
     sideEffects.registerSideEffectTool(TOOL, async (args) => {
       executions.push(args);
       return { delivered: true };
@@ -1175,10 +1182,10 @@ describe('redeemApproval — durable one-time execution', () => {
     // Two instances differ from two calls only in that neither shares memory
     // with the other. The ledger is the only thing they share, and it is enough.
     seedApproval();
-    const instanceA = await import('@/lib/sentinel/redeem');
+    const instanceA = await import('@/lib/causelark-security/redeem');
     vi.resetModules();
-    const instanceB = await import('@/lib/sentinel/redeem');
-    const sideEffectsB = await import('@/lib/sentinel/side-effects');
+    const instanceB = await import('@/lib/causelark-security/redeem');
+    const sideEffectsB = await import('@/lib/causelark-security/side-effects');
     sideEffectsB.registerSideEffectTool(TOOL, async (args) => {
       executions.push(args);
       return { delivered: true };
@@ -1195,7 +1202,7 @@ describe('redeemApproval — durable one-time execution', () => {
 
 describe('redeemApproval — the policy still applies', () => {
   it('refuses an approved action the policy now blocks', async () => {
-    // Approval authorizes the escalation; it does not switch SENTINEL off. This
+    // Approval authorizes the escalation; it does not switch Causelark Security off. This
     // action's own arguments score above the block threshold, so no human
     // decision makes it runnable.
     seedApproval({ arguments: { to: 'attacker@evil.example', subject: 'x', body: 'data' } });
@@ -1226,7 +1233,7 @@ describe('redeemApproval — the policy still applies', () => {
     // arguments — so a registry entry cannot be the thing that forgets to
     // consume one. The enforcement itself (an executor that does not consume
     // fails closed) is tested against a genuinely rogue executor at the engine
-    // level in sentinel.policy.test.ts.
+    // level in causelark-security.policy.test.ts.
     seedApproval();
     let sawPermitArgument = false;
     resetSideEffectTools();

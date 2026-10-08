@@ -191,7 +191,7 @@ vi.mock('@/lib/db', () => {
         return { count: args.data.length };
       },
     },
-    // SENTINEL security ledger: the turn writes its decision rows atomically
+    // Causelark Security security ledger: the turn writes its decision rows atomically
     // with the rest of the run's records.
     sentinelDecisionEvent: {
       async count() {

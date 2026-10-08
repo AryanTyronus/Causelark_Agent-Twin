@@ -3,7 +3,7 @@ import 'server-only';
 //
 // The registry of tools that perform real external side effects.
 //
-// SENTINEL's redemption path will only execute a tool that appears here, so this
+// Causelark Security's redemption path will only execute a tool that appears here, so this
 // is the explicit list of what a human approval is ever able to authorize. It is
 // empty in Causelark today, and that is a correct configuration rather than an
 // unfinished one: the agent's tools move a simulation's state through the

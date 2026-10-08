@@ -29,7 +29,7 @@ export interface ResourceAgentTurnInput {
    */
   selection?: AgentSelection | null;
   /**
-   * The run and turn this agent turn belongs to, passed through to the SENTINEL
+   * The run and turn this agent turn belongs to, passed through to the Causelark Security
    * guard so anything it holds for review is attributable to a real run, owner
    * and turn rather than to a simulation seed.
    */

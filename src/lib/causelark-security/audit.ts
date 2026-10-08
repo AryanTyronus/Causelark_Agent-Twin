@@ -1,4 +1,4 @@
-import type { SentinelAuditEvent } from './contracts';
+import type { CauselarkSecurityAuditEvent } from './contracts';
 
 export interface AuditRecorderOptions {
   runId?: string;
@@ -6,8 +6,8 @@ export interface AuditRecorderOptions {
   now?: () => Date;
 }
 
-export class SentinelAuditTrail {
-  private readonly events: SentinelAuditEvent[] = [];
+export class CauselarkSecurityAuditTrail {
+  private readonly events: CauselarkSecurityAuditEvent[] = [];
   private readonly now: () => Date;
 
   constructor(private readonly options: AuditRecorderOptions = {}) {
@@ -19,9 +19,9 @@ export class SentinelAuditTrail {
     message: string,
     data: Record<string, unknown>,
     toolName: string | null = null,
-  ): SentinelAuditEvent {
-    const event: SentinelAuditEvent = {
-      eventId: `sentinel-audit-${this.events.length + 1}`,
+  ): CauselarkSecurityAuditEvent {
+    const event: CauselarkSecurityAuditEvent = {
+      eventId: `causelark-security-audit-${this.events.length + 1}`,
       eventType,
       message,
       data,
@@ -34,7 +34,7 @@ export class SentinelAuditTrail {
     return event;
   }
 
-  snapshot(): SentinelAuditEvent[] {
+  snapshot(): CauselarkSecurityAuditEvent[] {
     return structuredClone(this.events);
   }
 }

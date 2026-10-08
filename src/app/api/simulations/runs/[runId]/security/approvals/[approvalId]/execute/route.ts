@@ -2,8 +2,8 @@ import 'server-only';
 
 import { NextResponse } from 'next/server';
 import { loadRun } from '@/lib/business/simulation-persistence';
+import { type RedemptionResult, redeemApproval } from '@/lib/causelark-security/redeem';
 import { requireAuth, type SessionUser } from '@/lib/require-auth';
-import { type RedemptionResult, redeemApproval } from '@/lib/sentinel/redeem';
 
 export const dynamic = 'force-dynamic';
 

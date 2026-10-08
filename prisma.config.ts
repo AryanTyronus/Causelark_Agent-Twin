@@ -12,4 +12,7 @@ import { defineConfig } from 'prisma/config';
 
 export default defineConfig({
   schema: path.join('prisma', 'schema'),
+  migrations: {
+    path: path.join('prisma', 'migrations'),
+  },
 });

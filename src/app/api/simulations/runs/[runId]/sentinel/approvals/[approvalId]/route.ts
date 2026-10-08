@@ -111,11 +111,21 @@ export async function POST(
   const approve = parsed.data.decision === 'approve';
 
   const outcome = await prisma.$transaction(async (tx) => {
-    // Guarded transition. `expiresAt` is in the WHERE clause rather than checked
+    // Guarded transition. `ownerId` is part of the predicate rather than only of
+    // the `loadRun` above, so the mutation locally requires the same ownership
+    // invariant the read established: an approval row that names another owner
+    // cannot be moved by this caller's request even if a future lookup lost its
+    // owner scope. `expiresAt` is in the WHERE clause rather than checked
     // beforehand, so an escalation that expires between the read and the write
     // is refused by the write itself instead of slipping through.
     const updated = await tx.sentinelApproval.updateMany({
-      where: { id: approvalId, runId, status: 'PENDING', expiresAt: { gt: decidedAt } },
+      where: {
+        id: approvalId,
+        ownerId: user.id,
+        runId,
+        status: 'PENDING',
+        expiresAt: { gt: decidedAt },
+      },
       data: {
         status: approve ? 'APPROVED' : 'REJECTED',
         approverId: user.id,

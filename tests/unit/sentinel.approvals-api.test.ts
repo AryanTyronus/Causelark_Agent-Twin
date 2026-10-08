@@ -334,6 +334,23 @@ describe('POST sentinel approval decision', () => {
     expect(storedApproval('approval-1')?.status).toBe('PENDING');
   });
 
+  it('refuses to move an approval that names a different owner, even when the run is the caller’s', async () => {
+    // Defence in depth beside the owner-scoped `loadRun`. Reaching the mutation
+    // requires owning the *run*, so this pins the second, independent check:
+    // the guarded transition itself carries `ownerId`, and an approval row
+    // naming another owner matches no row and moves zero times. Were the
+    // lookup above ever to lose its owner scope, this is what still holds.
+    seedApproval('approval-1', RUN_ID, { ownerId: 'user-2' });
+
+    const { status } = await decide(RUN_ID, 'approval-1', { decision: 'approve' });
+
+    expect(status).toBe(409);
+    const row = storedApproval('approval-1');
+    expect(row?.status).toBe('PENDING');
+    expect(row?.approverId).toBeNull();
+    expect(mocks.events.some((event) => event.kind === 'sentinel.approved')).toBe(false);
+  });
+
   it('rejects a request body that tries to name the approver', async () => {
     // The body schema only carries `decision`; anything else is ignored. The
     // recorded identity must be the session user regardless of what was sent.

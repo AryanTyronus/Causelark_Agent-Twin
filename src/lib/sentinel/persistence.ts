@@ -3,7 +3,7 @@ import 'server-only';
 import type { Prisma, SentinelApproval, SentinelDecisionEvent } from '@prisma/client';
 import { allocateEventSequence, jsonValue } from '@/lib/business/simulation-persistence';
 import { prisma } from '@/lib/db';
-import { approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
+import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
 import type {
   SentinelApprovalRecord as SentinelApprovalRecordType,
   SentinelAuditEvent,
@@ -281,6 +281,16 @@ export async function reconcileApprovalLifecycle(
  * consulted, so there is no request shape that could describe a different action
  * than the one SENTINEL actually held.
  *
+ * Each row carries both identities, and they are not interchangeable (see
+ * ./binding.ts). `actionDigest` is the nonce-free identity of the action: every
+ * row for one action in one turn computes the same value, which is what makes
+ * `UNIQUE(runId, turnId, actionDigest)` — with the `skipDuplicates` write it is
+ * used with — collapse a repeated escalation into the single approval that was
+ * already written, instead of minting a second independently redeemable one.
+ * `argumentsHmac` is the nonce-bound authorization binding and stays exactly as
+ * it was; a fresh nonce per row is what stops one row's binding from being
+ * lifted onto another.
+ *
  * Returns rows for `createMany`, so they commit in the same transaction as the
  * turn that proposed them: a turn cannot be recorded without its escalations, and
  * an escalation cannot exist without its turn.
@@ -300,6 +310,12 @@ export function approvalRowsFromEscalations(
       toolName: escalation.toolName,
       arguments: jsonValue(escalation.input),
       signature: escalation.signature,
+      actionDigest: actionDigest({
+        runId: identity.runId,
+        turnId: identity.turnId,
+        toolName: escalation.toolName,
+        arguments: escalation.input,
+      }),
       argumentsHmac: approvalBinding({
         runId: identity.runId,
         ownerId: identity.ownerId,

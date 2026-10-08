@@ -333,6 +333,10 @@ describe('a comparison adds no storage of its own', () => {
       // describe held tool calls and whether one has executed, which is a fact
       // about a single run's security, not about any comparison.
       '20261006000000_sentinel_durable_approvals',
+      // The action digest those two tables key their uniqueness on. It separates
+      // "this exact action" from "this exact authorization row", which is still
+      // only a fact about one run's security.
+      '20261008000000_sentinel_action_digest',
     ]);
     for (const entry of migrations) expect(entry).not.toMatch(/comparison|benchmark|report/i);
   });

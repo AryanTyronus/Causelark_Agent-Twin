@@ -226,6 +226,7 @@ interface ApprovalInput {
   toolName: string;
   arguments: Record<string, unknown>;
   signature: string;
+  actionDigest: string;
   argumentsHmac: string;
   bindingNonce: string;
   riskScore: number;
@@ -285,7 +286,7 @@ beforeEach(() => {
 });
 
 /** An engine that has actually escalated one action. */
-async function escalatedEngine() {
+async function escalatedEngine(input: Record<string, unknown> = EMAIL_ARGS) {
   const engine = new SentinelPolicyEngine({
     runId: IDENTITY.runId,
     allowlistedTools: ['send_email'],
@@ -295,7 +296,7 @@ async function escalatedEngine() {
   await engine.intercept({
     callId: 'db-run-1-db-run-1-turn-1-send_email-1',
     toolName: 'send_email',
-    input: EMAIL_ARGS,
+    input,
     source: 'causelark_agent',
     derivedFrom: [],
     runId: IDENTITY.runId,
@@ -339,6 +340,10 @@ describe('approvalRowsFromEscalations', () => {
       bindingNonce: row.bindingNonce,
     };
     expect(verifyApprovalBinding(subject, row.argumentsHmac)).toBe(true);
+    // The action digest is not an authenticator and is not accepted as one, even
+    // though it covers almost the same fields. Only the nonce-bound HMAC under
+    // the server secret can authorize an execution.
+    expect(verifyApprovalBinding(subject, row.actionDigest)).toBe(false);
     // Any altered field invalidates it.
     expect(
       verifyApprovalBinding(
@@ -356,14 +361,73 @@ describe('approvalRowsFromEscalations', () => {
     ).toBe(false);
   });
 
+  it('digests the same action to one identity, however many times it is escalated', async () => {
+    const engine = await escalatedEngine();
+    const once = engine.escalationSnapshot();
+    const first = only(approvalRowsFromEscalations(IDENTITY, once, new Date()));
+    const second = only(approvalRowsFromEscalations(IDENTITY, once, new Date()));
+
+    // Deterministic and independent of the moment it is computed: this is what
+    // the two unique constraints and the execution ledger key on, so it has to
+    // be the same value for the same action every time.
+    expect(second.actionDigest).toBe(first.actionDigest);
+    expect(first.actionDigest).toMatch(/^[0-9a-f]{64}$/);
+    // Not the binding, and not a value that could stand in for one.
+    expect(first.actionDigest).not.toBe(first.argumentsHmac);
+  });
+
   it('gives each escalation its own nonce so a binding cannot be lifted between rows', async () => {
     const engine = await escalatedEngine();
     const once = engine.escalationSnapshot();
     const first = only(approvalRowsFromEscalations(IDENTITY, once, new Date()));
     const second = only(approvalRowsFromEscalations(IDENTITY, once, new Date()));
 
+    // Two different authorization identities...
     expect(first.bindingNonce).not.toBe(second.bindingNonce);
     expect(first.argumentsHmac).not.toBe(second.argumentsHmac);
+    // ...for one action identity. This is the pair the old constraints got
+    // wrong: they were keyed on the value that is always different between two
+    // rows for one action, so they could never collide and guarded nothing.
+    expect(second.actionDigest).toBe(first.actionDigest);
+  });
+
+  it('gives genuinely different actions different identities', async () => {
+    const base = only(
+      approvalRowsFromEscalations(
+        IDENTITY,
+        (await escalatedEngine()).escalationSnapshot(),
+        new Date(),
+      ),
+    );
+    const otherBody = only(
+      approvalRowsFromEscalations(
+        IDENTITY,
+        (await escalatedEngine({ ...EMAIL_ARGS, body: 'a different body' })).escalationSnapshot(),
+        new Date(),
+      ),
+    );
+    const otherRecipient = only(
+      approvalRowsFromEscalations(
+        IDENTITY,
+        (
+          await escalatedEngine({ ...EMAIL_ARGS, to: 'someone.else@corp.example' })
+        ).escalationSnapshot(),
+        new Date(),
+      ),
+    );
+    const otherTurn = only(
+      approvalRowsFromEscalations(
+        { ...IDENTITY, turnId: 'db-run-1-turn-2' },
+        (await escalatedEngine()).escalationSnapshot(),
+        new Date(),
+      ),
+    );
+
+    // Every field of the action identity is covered, so no two different actions
+    // share a digest — which is what keeps the dedup from collapsing actions
+    // that are merely similar.
+    for (const other of [otherBody, otherRecipient, otherTurn])
+      expect(other.actionDigest).not.toBe(base.actionDigest);
   });
 
   it('writes nothing when the turn escalated nothing', () => {

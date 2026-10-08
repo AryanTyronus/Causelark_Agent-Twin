@@ -32,6 +32,7 @@ interface ApprovalRow {
   toolName: string;
   arguments: Record<string, unknown>;
   signature: string;
+  actionDigest: string;
   argumentsHmac: string;
   bindingNonce: string;
   riskScore: number;
@@ -58,6 +59,7 @@ interface LedgerRow {
   id: string;
   runId: string;
   approvalId: string;
+  actionDigest: string;
   argumentsHmac: string;
   toolName: string;
   leaseId: string;
@@ -162,15 +164,18 @@ vi.mock('@/lib/db', () => {
       async createMany(args: { data: unknown[]; skipDuplicates?: boolean }) {
         let count = 0;
         for (const candidate of args.data as ApprovalRow[]) {
+          // UNIQUE(runId, turnId, actionDigest), as the migration creates it. The
+          // key is the nonce-free action identity, so a second escalation of the
+          // same action in one turn collides here.
           const clash = (mocks.approvals as ApprovalRow[]).some(
             (row) =>
               row.runId === candidate.runId &&
               row.turnId === candidate.turnId &&
-              row.argumentsHmac === candidate.argumentsHmac,
+              row.actionDigest === candidate.actionDigest,
           );
           if (clash) {
             if (args.skipDuplicates) continue;
-            uniqueViolation('runId,turnId,argumentsHmac');
+            uniqueViolation('runId,turnId,actionDigest');
           }
           mocks.approvals.push({
             ...candidate,
@@ -188,12 +193,15 @@ vi.mock('@/lib/db', () => {
         // one-time-execution guard, so the mock has to enforce them.
         if (rows.some((row) => row.approvalId === args.data.approvalId))
           uniqueViolation('approvalId');
+        // Keyed on the nonce-free action digest, not the nonce-bound HMAC: two
+        // approvals that bind the same action in a run share a digest and
+        // collide here, which is what makes a duplicate approval useless.
         if (
           rows.some(
-            (row) => row.runId === args.data.runId && row.argumentsHmac === args.data.argumentsHmac,
+            (row) => row.runId === args.data.runId && row.actionDigest === args.data.actionDigest,
           )
         )
-          uniqueViolation('runId,argumentsHmac');
+          uniqueViolation('runId,actionDigest');
         const row: LedgerRow = {
           id: `ledger-${rows.length + 1}`,
           createdAt: new Date(),
@@ -268,10 +276,18 @@ vi.mock('@/lib/db', () => {
   return { prisma: client };
 });
 
+// The mocked client, imported so a test can drive the real write path
+// (`createMany` with `skipDuplicates`) rather than assuming its effect.
+// biome-ignore lint/style/noRestrictedImports: test harness, not a client page; the module is mocked above.
+import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/require-auth';
-import { approvalBinding } from '@/lib/sentinel/binding';
+import { actionDigest, approvalBinding, newBindingNonce } from '@/lib/sentinel/binding';
 import { signatureFor } from '@/lib/sentinel/permits';
-import { reconcileApprovalLifecycle } from '@/lib/sentinel/persistence';
+import {
+  approvalRowsFromEscalations,
+  reconcileApprovalLifecycle,
+} from '@/lib/sentinel/persistence';
+import { SentinelPolicyEngine } from '@/lib/sentinel/policy';
 import { redeemApproval } from '@/lib/sentinel/redeem';
 import { registerSideEffectTool, resetSideEffectTools } from '@/lib/sentinel/side-effects';
 
@@ -299,7 +315,7 @@ function seedApproval(overrides: Partial<ApprovalRow> = {}): ApprovalRow {
   const turnId = overrides.turnId ?? TURN_ID;
   const toolName = overrides.toolName ?? TOOL;
   const args = overrides.arguments ?? ARGS;
-  const bindingNonce = overrides.bindingNonce ?? 'b'.repeat(32);
+  const bindingNonce = overrides.bindingNonce ?? newBindingNonce();
   const decidedAt = overrides.decidedAt ?? new Date(Date.now() - 1_000);
   const row: ApprovalRow = {
     id: overrides.id ?? 'approval-1',
@@ -310,6 +326,11 @@ function seedApproval(overrides: Partial<ApprovalRow> = {}): ApprovalRow {
     toolName,
     arguments: args,
     signature: signatureFor(toolName, args),
+    // The real action digest, from the real production function. Seeding it any
+    // other way would let the dedup key drift from what `approvalRowsFromEscalations`
+    // actually writes.
+    actionDigest:
+      overrides.actionDigest ?? actionDigest({ runId, turnId, toolName, arguments: args }),
     // The real binding, under the mocked server secret.
     argumentsHmac:
       overrides.argumentsHmac ??
@@ -342,6 +363,58 @@ function seedApproval(overrides: Partial<ApprovalRow> = {}): ApprovalRow {
 function storedApproval(id = 'approval-1'): ApprovalRow | undefined {
   return (mocks.approvals as ApprovalRow[]).find((row) => row.id === id);
 }
+
+/** The row exactly as the type says it is, or a failed test. */
+function requireApproval(id = 'approval-1'): ApprovalRow {
+  const row = storedApproval(id);
+  if (!row) throw new Error(`expected approval ${id} to exist`);
+  return row;
+}
+
+/**
+ * Turns a stored row into a redeemable one, the way a human decision would.
+ *
+ * Used for rows written through the production construction path, which are
+ * created PENDING and cannot be redeemed until someone approves them.
+ */
+function approveStored(id = 'approval-1', decidedAt = new Date(Date.now() - 1_000)): void {
+  const row = requireApproval(id);
+  row.status = 'APPROVED';
+  row.decidedAt = decidedAt;
+  row.approvedExpiresAt = new Date(decidedAt.getTime() + 10 * 60_000);
+}
+
+/**
+ * The escalations a real engine captured for one action, taken twice — the same
+ * tool called with the same arguments twice in a single turn.
+ *
+ * Built through the engine's own `intercept`, so these are genuine escalations
+ * rather than hand-written fixtures, and everything downstream of them is the
+ * production path.
+ */
+async function repeatedEscalations(args: Record<string, unknown>) {
+  const engine = new SentinelPolicyEngine({
+    runId: RUN_ID,
+    allowlistedTools: [TOOL],
+    sideEffectTools: [TOOL],
+    approvalRequiredTools: [TOOL],
+  });
+  for (const attempt of [1, 2])
+    await engine.intercept({
+      callId: `${RUN_ID}-${TURN_ID}-${TOOL}-${attempt}`,
+      toolName: TOOL,
+      input: args,
+      source: 'causelark_agent',
+      derivedFrom: [],
+      runId: RUN_ID,
+      agentId: null,
+    }, () => {
+      throw new Error('an escalated action must never execute');
+    }, []);
+  return engine.escalationSnapshot();
+}
+
+const APPROVAL_IDENTITY = { runId: RUN_ID, ownerId: OWNER.id, turnId: TURN_ID };
 
 beforeEach(() => {
   mocks.runs = new Map();
@@ -756,6 +829,128 @@ describe('SENTINEL approval lifecycle reconciliation', () => {
   });
 });
 
+describe('redeemApproval — finalization against a concurrent reconciliation', () => {
+  it('records exactly one EXECUTED event when finalization executes while cleanup runs', async () => {
+    seedApproval();
+
+    const [redemption, reconciled] = await Promise.all([
+      redeemApproval('approval-1', OWNER, { runId: RUN_ID }),
+      // Runs while the side effect is in flight, against a lease that has not
+      // expired — so it has nothing to reconcile.
+      reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id }),
+    ]);
+
+    expect(redemption?.status).toBe('EXECUTED');
+    expect(reconciled).toBe(0);
+    expect(storedApproval()?.status).toBe('EXECUTED');
+    expect(executions).toHaveLength(1);
+    expect(
+      (mocks.events as EventRow[]).filter((event) => event.kind === 'sentinel.executed'),
+    ).toHaveLength(1);
+  });
+
+  it('writes no EXECUTED event when reconciliation marked the expired lease first', async () => {
+    seedApproval();
+    resetSideEffectTools();
+    registerSideEffectTool(TOOL, async (args) => {
+      executions.push(args);
+      // The side effect outlives its lease — a slow tool, or a process that
+      // stalled between the boundary and the final write.
+      const row = requireApproval();
+      row.leaseExpiresAt = new Date(Date.now() - 1_000);
+      // A reconciliation pass reaches the row in that window and marks it
+      // INDETERMINATE, which is what the expired lease means.
+      await reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id });
+      return { delivered: true };
+    });
+
+    const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+
+    // The side effect ran, but the durable row no longer says this attempt owns
+    // the outcome. The guard on the final write sees that and declines to
+    // contradict it, rather than forcing the records to agree.
+    expect(executions).toHaveLength(1);
+    expect(storedApproval()?.status).toBe('INDETERMINATE');
+    expect(outcome.status).toBe('INDETERMINATE');
+    expect(outcome.code).toBe('OUTCOME_UNKNOWN');
+    // Neither story is written by finalization: no `sentinel.executed` claiming
+    // it ran, and no `sentinel.execution.failed` claiming it did not. A failed
+    // state here would be a lie that invites a retry of an action that may
+    // already have happened. The single event on the timeline is the
+    // reconciler's own, which is the honest record of an expired lease.
+    const kinds = (mocks.events as EventRow[]).map((event) => event.kind);
+    expect(kinds).not.toContain('sentinel.executed');
+    expect(kinds).not.toContain('sentinel.execution.failed');
+    expect(kinds.filter((kind) => kind === 'sentinel.execution.indeterminate')).toHaveLength(1);
+    expect(mocks.decisions).toHaveLength(0);
+  });
+
+  it('stays INDETERMINATE and unrepeatable after the losing finalization', async () => {
+    seedApproval();
+    resetSideEffectTools();
+    registerSideEffectTool(TOOL, async (args) => {
+      executions.push(args);
+      const row = requireApproval();
+      row.leaseExpiresAt = new Date(Date.now() - 1_000);
+      await reconcileApprovalLifecycle({ approvalId: 'approval-1', ownerId: OWNER.id });
+      return { delivered: true };
+    });
+
+    await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+    // Even with the row put back in a redeemable state, the ledger entry written
+    // by the claim keeps the action at-most-once: an unknown outcome is never
+    // retried on the chance that it did not happen.
+    const row = requireApproval();
+    row.status = 'APPROVED';
+    row.approvedExpiresAt = new Date(Date.now() + 10 * 60_000);
+
+    const retry = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+
+    expect(retry.code).toBe('ALREADY_REDEEMED');
+    expect(executions).toHaveLength(1);
+    expect(mocks.ledger).toHaveLength(1);
+  });
+
+  it('reports an unknown outcome when the approval row vanishes mid-execution', async () => {
+    seedApproval();
+    resetSideEffectTools();
+    registerSideEffectTool(TOOL, async (args) => {
+      executions.push(args);
+      // The row is deleted while the side effect is in flight — the cascade a
+      // run deletion would produce. Finalization's guarded update then matches
+      // no row at all, so its affected-row count is 0 and `storedStatus` finds
+      // nothing. That is *less* corroborated than an expired lease, not more:
+      // there is no durable row left to say what happened.
+      const rows = mocks.approvals as ApprovalRow[];
+      const index = rows.findIndex((candidate) => candidate.id === 'approval-1');
+      if (index >= 0) rows.splice(index, 1);
+      return { delivered: true };
+    });
+
+    const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+
+    // The side effect genuinely ran, but the database holds no record of it, so
+    // the outcome must be reported as unknown rather than as this attempt's own
+    // `EXECUTED`. Returning `EXECUTED` would assert a durable fact no row
+    // corroborates; returning `FAILED` would invite a retry of an action that
+    // may already have happened.
+    expect(executions).toHaveLength(1);
+    expect(storedApproval()).toBeUndefined();
+    expect(outcome.status).toBe('INDETERMINATE');
+    expect(outcome.code).toBe('OUTCOME_UNKNOWN');
+
+    // Nothing about the attempt is written when its guarded update did not
+    // succeed: no `sentinel.executed` claiming it happened, and no
+    // `sentinel.execution.failed` claiming it did not, and no decision rows
+    // either. The claim's ledger entry is the one durable fact, and it stays.
+    const kinds = (mocks.events as EventRow[]).map((event) => event.kind);
+    expect(kinds).not.toContain('sentinel.executed');
+    expect(kinds).not.toContain('sentinel.execution.failed');
+    expect(mocks.decisions).toHaveLength(0);
+    expect(mocks.ledger).toHaveLength(1);
+  });
+});
+
 describe('redeemApproval — binding integrity', () => {
   it('refuses an approval whose arguments were altered after the human decision', async () => {
     const row = seedApproval();
@@ -872,11 +1067,16 @@ describe('redeemApproval — durable one-time execution', () => {
   });
 
   it('refuses a duplicate approval that binds the identical action in the same run', async () => {
-    // Two approvals, two ids, one action. `UNIQUE(runId, argumentsHmac)` on the
-    // ledger means they execute at most once between them — otherwise minting a
-    // second approval would be a replay with extra steps.
-    const first = seedApproval({ id: 'approval-1' });
-    seedApproval({ id: 'approval-2', argumentsHmac: first.argumentsHmac });
+    // Two approvals, two ids, one action. Nothing is copied between the rows:
+    // each is seeded through the production helpers, so each gets its own
+    // binding nonce and therefore its own `argumentsHmac` — and the same
+    // `actionDigest`. That shared digest is what makes them one action, and the
+    // ledger's `UNIQUE(runId, actionDigest)` is a second, independent gate that
+    // does not rely on the approval table's own constraint — so they execute at
+    // most once between them. Otherwise minting a second approval would be a
+    // replay with extra steps.
+    seedApproval({ id: 'approval-1' });
+    seedApproval({ id: 'approval-2' });
 
     const executed = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
     const duplicate = await redeemApproval('approval-2', OWNER, { runId: RUN_ID });
@@ -884,6 +1084,65 @@ describe('redeemApproval — durable one-time execution', () => {
     expect(executed.status).toBe('EXECUTED');
     expect(duplicate.code).toBe('ALREADY_REDEEMED');
     expect(executions).toHaveLength(1);
+    expect(mocks.ledger).toHaveLength(1);
+  });
+
+  it('does not mint a second redeemable approval for a repeated escalation of one action', async () => {
+    // The production construction path, on a turn that escalated the same call
+    // twice, written the way `runTurn` writes it (`createMany` with
+    // `skipDuplicates`). The two rows are genuinely different rows — different
+    // nonces, different bindings — but they describe the same action, so
+    // `UNIQUE(runId, turnId, actionDigest)` collapses them and the second write
+    // is a no-op rather than a second independently redeemable capability.
+    const rows = approvalRowsFromEscalations(
+      APPROVAL_IDENTITY,
+      await repeatedEscalations(ARGS),
+      new Date(),
+    );
+
+    const [first, second] = rows;
+    if (!first || !second) throw new Error('expected two escalation rows');
+    expect(second.bindingNonce).not.toBe(first.bindingNonce);
+    expect(second.argumentsHmac).not.toBe(first.argumentsHmac);
+    expect(second.actionDigest).toBe(first.actionDigest);
+
+    const written = await prisma.sentinelApproval.createMany({
+      data: rows,
+      skipDuplicates: true,
+    });
+    const repeated = await prisma.sentinelApproval.createMany({
+      data: rows,
+      skipDuplicates: true,
+    });
+
+    expect(written.count).toBe(1);
+    expect(repeated.count).toBe(0);
+    expect(mocks.approvals).toHaveLength(1);
+
+    // Exactly one capability exists, and it executes exactly once.
+    approveStored('approval-1');
+    const outcome = await redeemApproval('approval-1', OWNER, { runId: RUN_ID });
+    expect(outcome.status).toBe('EXECUTED');
+    expect(executions).toHaveLength(1);
+  });
+
+  it('rejects a second escalation of one action outright when the write cannot be skipped', async () => {
+    // The same constraint, without `skipDuplicates`: an insert that would create
+    // an independent second approval for an action already held fails at the
+    // database rather than succeeding quietly.
+    const rows = approvalRowsFromEscalations(
+      APPROVAL_IDENTITY,
+      await repeatedEscalations(ARGS),
+      new Date(),
+    );
+    const [first, second] = rows;
+    if (!first || !second) throw new Error('expected two escalation rows');
+
+    await prisma.sentinelApproval.createMany({ data: [first], skipDuplicates: true });
+    await expect(prisma.sentinelApproval.createMany({ data: [second] })).rejects.toMatchObject({
+      code: 'P2002',
+    });
+    expect(mocks.approvals).toHaveLength(1);
   });
 
   it('survives a process restart: fresh modules, same database, no second execution', async () => {

@@ -102,10 +102,15 @@ type ClaimOutcome =
  * id, the owner, the required `APPROVED` state and the redemption deadline, so a
  * row that has been redeemed, rejected, expired or claimed by another server
  * fails to match and this redemption stops. Immediately after, the ledger insert
- * makes the claim durable: `UNIQUE(approvalId)` and `UNIQUE(runId, argumentsHmac)`
+ * makes the claim durable: `UNIQUE(approvalId)` and `UNIQUE(runId, actionDigest)`
  * mean a second attempt — in this process, in another process, after a restart,
  * or through a duplicate approval for the same action — aborts on a constraint
  * rather than executing.
+ *
+ * The ledger keys on `actionDigest`, not `argumentsHmac`. The HMAC includes the
+ * row's per-row `bindingNonce`, so two approvals for one action never share one
+ * and a constraint over it could never collide; the nonce-free digest is what
+ * makes "this action has already executed under this run" an enforceable fact.
  */
 async function claimApproval(
   approvalId: string,
@@ -255,6 +260,11 @@ async function claimApproval(
           data: {
             runId: row.runId,
             approvalId: row.id,
+            // The at-most-once key. `argumentsHmac` is recorded beside it as the
+            // authorization this execution spent, but it is the nonce-free action
+            // digest that makes a replay through a *different* approval row for
+            // the same action collide here.
+            actionDigest: row.actionDigest,
             argumentsHmac: row.argumentsHmac,
             toolName: row.toolName,
             leaseId,
@@ -430,6 +440,10 @@ export async function redeemApproval(
  * the ledger entry stays in place, so nothing — not a retry, not a sweeper, not
  * a second server — can run the action again on the chance that it did not
  * happen the first time.
+ *
+ * The guarded `updateMany` is the whole reason this is safe to run alongside the
+ * lifecycle reconciler, and its affected-row count is read rather than assumed.
+ * See `unrecordedResult` for what happens when it is not 1.
  */
 async function finalize(
   row: SentinelApproval,
@@ -444,11 +458,10 @@ async function finalize(
         ? 'INDETERMINATE'
         : 'FAILED';
   const now = new Date();
-  await prisma.$transaction(async (tx) => {
-    const sequence = await allocateEventSequence(tx, row.runId);
+  const recorded = await prisma.$transaction(async (tx) => {
     // Guarded by the lease: a stale attempt cannot overwrite the outcome
     // recorded by whichever redemption actually holds the claim.
-    await tx.sentinelApproval.updateMany({
+    const updated = await tx.sentinelApproval.updateMany({
       where: { id: row.id, leaseId, status: 'EXECUTING' },
       data: {
         status,
@@ -457,6 +470,19 @@ async function finalize(
         leaseExpiresAt: null,
       },
     });
+    // The count is not decoration. It is the only thing that says whether this
+    // attempt still owns the outcome. Zero means the row left EXECUTING
+    // underneath us — the lifecycle reconciler marked its expired lease
+    // INDETERMINATE, or another attempt holds it — so this attempt's outcome is
+    // not the row's outcome, and nothing about it may be written. An
+    // `sentinel.executed` entry here would put the timeline and the approval row
+    // in direct contradiction, which is precisely the disagreement the
+    // reconciliation pass exists to resolve. Nothing is written at all, decision
+    // rows included: the durable record keeps the single story the row tells.
+    if (updated.count !== 1)
+      return { recorded: false as const, status: await storedStatus(tx, row.id) };
+
+    const sequence = await allocateEventSequence(tx, row.runId);
     const run = await tx.simulationRun.findFirst({
       where: { id: row.runId },
       select: { step: true },
@@ -490,6 +516,63 @@ async function finalize(
       );
       if (decisionRows.length) await tx.sentinelDecisionEvent.createMany({ data: decisionRows });
     }
+    return { recorded: true as const, status };
   });
-  return result;
+  if (recorded.recorded) return result;
+  return unrecordedResult(row, result, recorded.status);
+}
+
+/** The approval's current durable status, or null if the row is gone. */
+async function storedStatus(
+  tx: Prisma.TransactionClient,
+  approvalId: string,
+): Promise<string | null> {
+  const current = await tx.sentinelApproval.findFirst({
+    where: { id: approvalId },
+    select: { status: true },
+  });
+  return current?.status ?? null;
+}
+
+/**
+ * What to report when the row left EXECUTING before this attempt could record
+ * its outcome.
+ *
+ * The durable row owns the truth, so this reports the state the row is actually
+ * in rather than this attempt's outcome — and in particular it never invents a
+ * `FAILED` to make the two agree. Two states reach here, and both are uncertain
+ * in the same direction:
+ *
+ * - `INDETERMINATE`: the side effect may already have happened. Reporting it as
+ *   a failure would invite exactly the retry that must not happen, and
+ *   reporting it as `EXECUTED` would claim a durable outcome the approval row
+ *   denies.
+ * - `null`: the approval row is gone entirely — its run was deleted while the
+ *   side effect was in flight. Nothing at all corroborates this attempt's
+ *   outcome, which is *at least* as uncertain as an expired lease, so it is
+ *   reported the same way rather than passed through as the attempt's own
+ *   result.
+ *
+ * Either way the caller is told the outcome is unknown, which is the truth, and
+ * the ledger entry left in place by the claim keeps the action unrepeatable.
+ * Only a row that is still in some other state has a durable outcome to speak
+ * for itself, so only then does the attempt's own result stand.
+ */
+function unrecordedResult(
+  row: SentinelApproval,
+  result: RedemptionResult,
+  status: string | null,
+): RedemptionResult {
+  if (status !== 'INDETERMINATE' && status !== null) return result;
+  return {
+    status: 'INDETERMINATE',
+    code: 'OUTCOME_UNKNOWN',
+    reason:
+      status === null
+        ? `The approval record no longer exists, so this attempt's outcome is not corroborated by any durable row.`
+        : result.status === 'EXECUTED'
+          ? `The side effect ran, but the approval's execution lease had already expired; the durable record stays indeterminate.`
+          : result.reason,
+    approvalId: row.id,
+  };
 }

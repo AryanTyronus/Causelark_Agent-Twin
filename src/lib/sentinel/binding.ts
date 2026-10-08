@@ -1,18 +1,24 @@
 import 'server-only';
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from '@/lib/env';
 import { normalizeTypes, stableJson } from './permits';
 
 //
-// The cryptographic binding between a persisted SENTINEL approval and the one
-// tool call it authorizes.
+// The two identities a persisted SENTINEL approval carries, and the reason they
+// must stay distinct:
 //
-// `signatureFor()` in ./permits.ts is a content digest under a constant that
-// lives in this source tree — useful for equality and dedup, worthless as an
-// authenticator. This module is the authenticator: it is keyed on a secret the
-// server holds and no client ever sees, which is what lets a stored row carry
-// authority. Two consequences the rest of the system depends on:
+// `actionDigest()` — "this exact action". A nonce-free digest over
+// (runId, turnId, toolName, canonical arguments). Two rows describing the same
+// action always produce the same value, which is what lets the database enforce
+// "one approval per action per turn" and "one execution per action per run".
+// It is not an authenticator and is not keyed on a secret.
+//
+// `approvalBinding()` — "this exact authorization row is authentic and has not
+// been altered". An HMAC over the same fields *plus* the row's `bindingNonce`,
+// keyed on a secret the server holds and no client ever sees, which is what lets
+// a stored row carry authority. Two consequences the rest of the system depends
+// on:
 //
 // 1. A row whose tool, arguments, run, owner or turn were altered after the
 //    escalation was recorded no longer verifies, so it cannot execute. The
@@ -22,6 +28,11 @@ import { normalizeTypes, stableJson } from './permits';
 //    the durable approval path. That is what makes a forged HUMAN_APPROVAL audit
 //    record impossible: manufacturing one requires the server secret.
 //
+// Collapsing the two into one value is the mistake this split exists to prevent.
+// A digest that included the nonce cannot be an identity — two rows for one
+// action would never match — and a digest that omitted it could not be an
+// authenticator, because it would be recomputable by anyone holding the row.
+//
 // A deployment that resolves no secret fails closed — no approval can be minted
 // and none can be redeemed. That is strictly better than minting approvals under
 // a predictable key, which would look identical in the database and authorize
@@ -30,6 +41,9 @@ import { normalizeTypes, stableJson } from './permits';
 
 /** Domain separator, so the derived key cannot collide with session signing. */
 const BINDING_DOMAIN = 'sentinel-approval-binding-v1';
+
+/** Domain separator for the action digest, kept apart from the binding's. */
+const ACTION_DIGEST_DOMAIN = 'sentinel-action-digest-v1';
 
 /** Thrown when no approval-binding secret is available. Always fail closed. */
 export class ApprovalBindingUnavailableError extends Error {
@@ -79,6 +93,52 @@ export function approvalBindingAvailable(): boolean {
  */
 export function newBindingNonce(): string {
   return randomBytes(16).toString('hex');
+}
+
+/**
+ * The nonce-free identity of one proposed action.
+ *
+ * Deliberately *not* keyed on a secret and deliberately *not* containing the
+ * approval's nonce, id, lease or any timestamp. It answers exactly one question
+ * — "are these two rows about the same action?" — and it must answer it the same
+ * way forever: a dedup key that changed when a secret rotated, or that differed
+ * between two rows for one action, would be worthless. Anything this value is
+ * used for (the two unique constraints, the execution ledger's at-most-once key)
+ * depends on equality, not on unforgeability. Unforgeability is the binding's
+ * job, and it keeps it.
+ */
+export interface ActionIdentity {
+  runId: string;
+  turnId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+}
+
+function canonicalAction(identity: ActionIdentity): string {
+  return stableJson({
+    domain: ACTION_DIGEST_DOMAIN,
+    runId: identity.runId,
+    turnId: identity.turnId,
+    tool: identity.toolName,
+    input: normalizeTypes(identity.arguments),
+  });
+}
+
+/**
+ * The digest of one proposed action, in canonical form.
+ *
+ * Every escalation of the same action in the same turn resolves to this one
+ * value, which is what makes `UNIQUE(runId, turnId, actionDigest)` on
+ * `SentinelApproval` collapse a repeated escalation into a single redeemable
+ * approval, and `UNIQUE(runId, actionDigest)` on `SentinelExecutionLedger`
+ * refuse a second execution of an action the run has already executed.
+ *
+ * It is not an authenticator: it is recomputable by anyone who knows the
+ * action, and nothing in the system accepts it as proof of anything. Redemption
+ * requires `argumentsHmac` to verify.
+ */
+export function actionDigest(identity: ActionIdentity): string {
+  return createHash('sha256').update(canonicalAction(identity)).digest('hex');
 }
 
 /**

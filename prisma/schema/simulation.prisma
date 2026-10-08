@@ -156,6 +156,17 @@ model SentinelApproval {
   toolName          String
   arguments         Json
   signature         String
+  // The nonce-free identity of the action this row is about: a digest over
+  // (runId, turnId, toolName, canonical arguments). Two rows describing the same
+  // action always carry the same value, so it — not `argumentsHmac` — is what
+  // the uniqueness constraints and the execution ledger key on. See the note
+  // above `@@unique` and `actionDigest()` in src/lib/sentinel/binding.ts.
+  actionDigest      String
+  // The authorization half: an HMAC over the same fields *plus* `bindingNonce`,
+  // keyed on a server-held secret. Deliberately a different value from
+  // `actionDigest` — this one says "this authorization row is authentic and
+  // unaltered", and the per-row nonce is what stops one row's binding from being
+  // lifted onto another. It is never used as an identity or a dedup key.
   argumentsHmac     String
   bindingNonce      String
   riskScore         Int
@@ -182,7 +193,13 @@ model SentinelApproval {
   // One proposed action per turn yields exactly one redeemable capability, so a
   // repeated escalation of the same tool + arguments in one turn cannot become
   // two independently redeemable authorizations.
-  @@unique([runId, turnId, argumentsHmac])
+  //
+  // Keyed on `actionDigest`, not `argumentsHmac`. The HMAC includes the per-row
+  // `bindingNonce`, so two rows for the same action never share one — a unique
+  // constraint over it could never fire, and a repeated escalation would produce
+  // two separately redeemable approvals for one action. `actionDigest` is
+  // nonce-free precisely so this constraint means what it says.
+  @@unique([runId, turnId, actionDigest])
   @@index([runId, status])
   @@index([runId, createdAt])
   @@index([ownerId, status])
@@ -195,13 +212,17 @@ model SentinelApproval {
 // restarts, concurrent requests and separate server instances — the in-memory
 // permit authority is a per-process liveness check, never the durable gate.
 //
-// `(runId, argumentsHmac)` is unique, not just `approvalId`: two different
+// `(runId, actionDigest)` is unique, not just `approvalId`: two different
 // approvals that bind the identical action in the same run still execute at most
 // once between them, which is what blocks replay through a duplicate approval.
+// Keyed on the nonce-free `actionDigest` for the same reason the approval
+// constraint is — `argumentsHmac` differs between two rows for one action, so a
+// constraint over it would never collide and would guard nothing.
 model SentinelExecutionLedger {
   id            String           @id @default(cuid())
   runId         String
   approvalId    String           @unique
+  actionDigest  String
   argumentsHmac String
   toolName      String
   leaseId       String
@@ -209,7 +230,7 @@ model SentinelExecutionLedger {
   run           SimulationRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
   approval      SentinelApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
 
-  @@unique([runId, argumentsHmac])
+  @@unique([runId, actionDigest])
   @@index([runId, createdAt])
 }
 

@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import { GlobalMounts } from '@/components/custom/global-mounts';
@@ -71,6 +72,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <Toaster />
             {/* Root/global mounts (Cmd+K palette, global listeners, overlays) — edit global-mounts.tsx, not this file. */}
             <GlobalMounts />
+            <Analytics />
           </AppProviders>
         </ThemeProvider>
       </body>
